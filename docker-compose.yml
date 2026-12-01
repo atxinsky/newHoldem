@@ -18,7 +18,9 @@ services:
       TRUST_PROXY: ${TRUST_PROXY:-1}
       CORS_ORIGIN: ${CORS_ORIGIN:-*}
       AUTH_SESSION_SECRET: ${AUTH_SESSION_SECRET:-}
-      ALLOW_OTP_PREVIEW: ${ALLOW_OTP_PREVIEW:-true}
+      # Never expose plaintext OTP codes by default in production. Set to
+      # "true" only for isolated local testing without an email provider.
+      ALLOW_OTP_PREVIEW: ${ALLOW_OTP_PREVIEW:-false}
       RESEND_API_KEY: ${RESEND_API_KEY:-}
       SMTP_HOST: ${SMTP_HOST:-}
       SMTP_PORT: ${SMTP_PORT:-587}

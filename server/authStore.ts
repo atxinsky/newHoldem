@@ -761,8 +761,10 @@ export class EmailAuthStore {
       return { ok: false, error: '验证码已过期，请重新获取' };
     }
     if (record.attemptsLeft <= 0) {
-      this.pendingOtps.delete(email);
-      return { ok: false, error: '验证失败次数过多，请重新获取验证码' };
+      // Keep the record so the 60s resend cooldown still applies after lockout.
+      // Deleting it here would let an attacker immediately request a fresh code
+      // (and reset the 5-attempt lockout) without waiting.
+      return { ok: false, error: '验证失败次数过多，请稍后重新获取验证码' };
     }
 
     const candidateHash = hashOtp(record.salt, code);
@@ -775,8 +777,9 @@ export class EmailAuthStore {
     if (!match) {
       record.attemptsLeft -= 1;
       if (record.attemptsLeft <= 0) {
-        this.pendingOtps.delete(email);
-        return { ok: false, error: '验证码错误次数过多，请重新发送验证码' };
+        // Lockout must not erase the resend cooldown; keep the exhausted record
+        // until requestOtp replaces it after OTP_COOLDOWN_MS.
+        return { ok: false, error: '验证码错误次数过多，请稍后重新发送验证码' };
       }
       return {
         ok: false,

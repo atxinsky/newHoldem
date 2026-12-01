@@ -71,6 +71,58 @@ test('locks out OTP after 5 wrong guesses and rejects expired codes', async () =
   assert.equal(expired.ok, false);
 });
 
+test('OTP lockout keeps the 60s resend cooldown instead of allowing an immediate new code', async () => {
+  const store = new EmailAuthStore({
+    disableDiskPersistence: true,
+    sessionSecret: 'test-session-secret-0123456789abcdef',
+    emailSender: async () => ({ delivered: false, mode: 'preview' }),
+  });
+
+  const t0 = 1_700_000_000_000;
+  const req = await store.requestOtp('locked@club.dev', t0);
+  assert.equal(req.ok, true);
+  const wrongCode = req.previewCode === '000000' ? '111111' : '000000';
+
+  for (let i = 0; i < 5; i++) {
+    const attempt = store.verifyOtp('locked@club.dev', wrongCode, undefined, t0 + 1000);
+    assert.equal(attempt.ok, false);
+  }
+
+  // Lockout must not erase the cooldown: a fresh code is rejected until 60s after the send.
+  const tooSoon = await store.requestOtp('locked@club.dev', t0 + 2_000);
+  assert.equal(tooSoon.ok, false);
+  assert.ok((tooSoon.retryAfterSec ?? 0) > 0);
+
+  const afterCooldown = await store.requestOtp('locked@club.dev', t0 + 61_000);
+  assert.equal(afterCooldown.ok, true);
+  assert.match(afterCooldown.previewCode ?? '', /^\d{6}$/);
+});
+
+test('production refuses preview OTP delivery and never returns the plaintext code', async () => {
+  const previousNodeEnv = process.env.NODE_ENV;
+  const previousPreviewFlag = process.env.ALLOW_OTP_PREVIEW;
+  process.env.NODE_ENV = 'production';
+  delete process.env.ALLOW_OTP_PREVIEW;
+
+  try {
+    const store = new EmailAuthStore({
+      disableDiskPersistence: true,
+      sessionSecret: 'test-session-secret-0123456789abcdef',
+      emailSender: async () => ({ delivered: false, mode: 'preview' }),
+    });
+
+    const req = await store.requestOtp('prod@club.dev', 1_700_000_000_000);
+    assert.equal(req.ok, false);
+    assert.equal(req.previewCode, undefined);
+    assert.match(req.error ?? '', /邮件服务未配置/);
+  } finally {
+    if (previousNodeEnv === undefined) delete process.env.NODE_ENV;
+    else process.env.NODE_ENV = previousNodeEnv;
+    if (previousPreviewFlag === undefined) delete process.env.ALLOW_OTP_PREVIEW;
+    else process.env.ALLOW_OTP_PREVIEW = previousPreviewFlag;
+  }
+});
+
 test('quickLogin signs in with 1 step via nickname or email and auto-links achievements and stats', () => {
   const store = new EmailAuthStore({
     disableDiskPersistence: true,
