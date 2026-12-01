@@ -341,13 +341,20 @@ export class EmailAuthStore {
         const currentWinStreak = Number(row.current_win_streak) || 0;
         const maxWinStreak = Number(row.max_win_streak) || 0;
         const netChips = Number(row.net_chips) || 0;
+        // A persisted balance of exactly 0 is legitimate; only a missing/invalid
+        // value should fall back to the 1000-point starting balance.
+        const storedPoints = Number(row.points);
+        const points =
+          row.points == null || !Number.isFinite(storedPoints)
+            ? 1000
+            : Math.max(0, Math.floor(storedPoints));
 
         const rec: InternalAccountRecord = {
           uid,
           email,
           displayName: clampName(String(row.display_name ?? ''), email.split('@')[0] || '牌手'),
           avatar: clampAvatar(String(row.avatar ?? 'default')),
-          points: Number(row.points) || 1000,
+          points,
           netChips,
           handsPlayed,
           handsWon,

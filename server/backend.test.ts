@@ -99,6 +99,65 @@ test('SQLite EmailAuthStore persists accounts, revokes tokens on logout, and blo
   }
 });
 
+test('SQLite reload preserves a legitimate zero point balance for accounts and leaderboard entries', async () => {
+  const db = new HoldemDatabase({ dbPath: ':memory:' });
+  try {
+    const store = new EmailAuthStore({
+      database: db,
+      sessionSecret: 'test-sqlite-session-secret-0123456789',
+      emailSender: async () => ({ delivered: false, mode: 'preview' }),
+    });
+
+    const t0 = 1_760_000_000_000;
+    const req = await store.requestOtp('zero@velvet.club', t0);
+    assert.equal(req.ok, true);
+    const verified = store.verifyOtp(
+      'zero@velvet.club',
+      req.previewCode!,
+      { displayName: '归零选手' },
+      t0 + 1000
+    );
+    assert.equal(verified.ok, true);
+    const uid = verified.profile!.uid;
+
+    const zeroed = store.recordAuthoritativeHandOutcome(
+      uid,
+      {
+        netChips: -5000,
+        normalizedPointsDelta: -5000,
+        won: false,
+        currentChips: 0,
+        startingChips: 2000,
+        bigBlind: 20,
+      },
+      t0 + 2000
+    );
+    assert.equal(zeroed?.profile.points, 0);
+
+    // A legitimate 0 balance must survive a reload instead of resetting to 1000.
+    const reloaded = new EmailAuthStore({
+      database: db,
+      sessionSecret: 'test-sqlite-session-secret-0123456789',
+    });
+    assert.equal(reloaded.getProfileByUid(uid)?.points, 0);
+
+    const lb = new LeaderboardStore({ database: db });
+    lb.recordHandOutcome({
+      playerName: '归零选手',
+      uid: 'u_zero_lb',
+      netChips: -5000,
+      won: false,
+      bigBlind: 20,
+    });
+    assert.equal(lb.getPlayerProfile('归零选手', 'u_zero_lb').points, 0);
+
+    const lbReloaded = new LeaderboardStore({ database: db });
+    assert.equal(lbReloaded.getPlayerProfile('归零选手', 'u_zero_lb').points, 0);
+  } finally {
+    db.close();
+  }
+});
+
 test('SQLite LeaderboardStore normalizes bot-practice farming and separates ranked vs practice entries', () => {
   const db = new HoldemDatabase({ dbPath: ':memory:' });
   try {

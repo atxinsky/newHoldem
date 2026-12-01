@@ -305,7 +305,13 @@ export class LeaderboardStore {
 
             const handsPlayed = Number(row.hands_played) || 0;
             const handsWon = Number(row.hands_won) || 0;
-            const points = Number(row.points) || 1000;
+            // Preserve a legitimate zero balance across reloads; only a
+            // missing/invalid value falls back to the 1000-point default.
+            const storedPoints = Number(row.points);
+            const points =
+              row.points == null || !Number.isFinite(storedPoints)
+                ? 1000
+                : Math.max(0, Math.floor(storedPoints));
             const explicitLevel = Number(row.level) || 1;
             const level = computePlayerLevel({
               achievements: ach,
