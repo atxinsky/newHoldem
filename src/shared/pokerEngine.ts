@@ -1044,6 +1044,11 @@ export function applyPlayerAction(
       amountAdded: addedChips,
       timestamp: now,
     });
+  } else {
+    // Runtime callers (e.g. WebSocket payloads) can send an unknown action type.
+    // Reject it before advancing, otherwise the turn would silently pass (or be
+    // re-armed to the same player) and the turn deadline would be refreshed.
+    return { ok: false, error: '未知操作类型' };
   }
 
   return advanceAfterAction(state, player.seatIndex, now, options);

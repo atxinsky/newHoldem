@@ -2452,6 +2452,15 @@ async function startServer() {
             sendJson(ws, { type: "error", message: "操作格式无效" });
             return;
           }
+          if (
+            msg.action.type !== "fold" &&
+            msg.action.type !== "check" &&
+            msg.action.type !== "call" &&
+            msg.action.type !== "raise"
+          ) {
+            sendJson(ws, { type: "error", message: "未知操作类型" });
+            return;
+          }
           const isTurnActor =
             ctx.state.phase !== "waiting" &&
             ctx.state.phase !== "showdown" &&

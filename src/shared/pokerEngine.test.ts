@@ -18,6 +18,7 @@ import {
   startNewHand,
   updateTableBlindSettings,
 } from './pokerEngine';
+import type { PlayerAction } from './types';
 
 test('heads-up blinds, turn order, and fold win work cleanly', () => {
   const table = createTableState('ROOM1', 10, 20);
@@ -479,6 +480,30 @@ test('rejects NaN and Infinity raise amounts without corrupting table chips or p
   assert.equal(table.pot, 30);
   assert.equal(table.players.find((p) => p.id === 'p1')?.chips, 1990);
   assert.equal(Number.isFinite(table.currentBet), true);
+});
+
+test('rejects unknown player action types without advancing the turn or refreshing the deadline', () => {
+  const table = createTableState('ROOM_BOGUS_ACTION', 10, 20, 2000);
+  addPlayerToTable(table, { id: 'p1', name: 'Alice', chips: 2000 });
+  addPlayerToTable(table, { id: 'p2', name: 'Bob', chips: 2000 });
+  startNewHand(table, () => 0.42, 1000);
+
+  const turnBefore = table.currentTurnPlayerId;
+  const deadlineBefore = table.turnDeadline;
+  const potBefore = table.pot;
+  const chipsBefore = table.players.map((p) => p.chips);
+
+  const bogus = { type: 'bogus' } as unknown as PlayerAction;
+  const res = applyPlayerAction(table, 'p1', bogus, 2000);
+
+  assert.equal(res.ok, false);
+  assert.equal(table.currentTurnPlayerId, turnBefore);
+  assert.equal(table.turnDeadline, deadlineBefore);
+  assert.equal(table.pot, potBefore);
+  assert.deepEqual(
+    table.players.map((p) => p.chips),
+    chipsBefore
+  );
 });
 
 test('mid-hand leave during active all-in does not abort hand and strictly conserves dead money', () => {
