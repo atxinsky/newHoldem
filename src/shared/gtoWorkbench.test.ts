@@ -299,3 +299,80 @@ test('createFallbackPreflopDecision synthesizes valid preflop workbench for quic
   assert.equal(wb.street, 'preflop');
   assert.ok(wb.exploit && wb.exploit.exploitMatrix.length === 169);
 });
+
+test('preflop 13x13 matrix aligns with canonical 6-Max GTO RFI charts instead of over-calling trash (Issue #11)', () => {
+  const utgRfi = buildCanonical169Matrix({
+    street: 'preflop',
+    heroPosition: 'UTG',
+    heroCanonicalHand: 'AKs',
+    facingBet: true, // UTG faces the 1BB blind in an unopened pot
+    facingRaises: 0,
+    facingBetBB: 1,
+    effectiveStackBB: 100,
+    isHeadsUp: false,
+    potBB: 1.5,
+    potOddsPct: 40,
+    rangeAdvantagePct: 0,
+    visibleBoard: [],
+  });
+
+  const aa = utgRfi.find((c) => c.hand === 'AA')!;
+  const aks = utgRfi.find((c) => c.hand === 'AKs')!;
+  const trash = utgRfi.find((c) => c.hand === '72o')!;
+  const weakOff = utgRfi.find((c) => c.hand === 'J4o')!;
+
+  assert.equal(aa.mix.raise, 100);
+  assert.equal(aks.mix.raise, 100);
+  assert.equal(trash.mix.fold, 100);
+  assert.equal(weakOff.mix.fold, 100);
+
+  // Weighted UTG RFI should be tight (~15-22%), with ~78-85% fold
+  const totalCombos = utgRfi.reduce((s, c) => s + c.combos, 0);
+  const weightedRaise = utgRfi.reduce((s, c) => s + c.combos * c.mix.raise, 0) / totalCombos;
+  assert.ok(
+    weightedRaise >= 14 && weightedRaise <= 24,
+    `Expected realistic UTG RFI around 17%, got ${weightedRaise.toFixed(1)}%`
+  );
+});
+
+test('postflop matrix folds pure air facing bets and workbench offers realistic multi-sizing bets (not only 125%)', () => {
+  const facingBetCells = buildCanonical169Matrix({
+    street: 'flop',
+    heroPosition: 'BB',
+    heroCanonicalHand: '72o',
+    facingBet: true,
+    potBB: 12,
+    potOddsPct: 30, // ~75% pot bet
+    rangeAdvantagePct: -4,
+    visibleBoard: [
+      { suit: 'spades', rank: 13 },
+      { suit: 'diamonds', rank: 8 },
+      { suit: 'clubs', rank: 3 },
+    ],
+  });
+
+  const air72 = facingBetCells.find((c) => c.hand === '72o')!;
+  const topSet = facingBetCells.find((c) => c.hand === 'KK')!;
+  assert.ok(air72.mix.fold >= 90, `Expected pure air 72o to fold >=90%, got ${air72.mix.fold}%`);
+  assert.equal(topSet.mix.fold, 0, 'Top set KK should never fold on K83r');
+
+  // Deep-stack dry K-high flop should offer 33% & 75% bet sizes, NOT only 125%
+  const report = makeMockReport();
+  const deepDecision = {
+    ...report.streets[0].heroDecisions[0],
+    evidence: {
+      ...report.streets[0].heroDecisions[0].evidence,
+      spr: 12,
+    },
+  };
+  const wb = buildGtoSpotWorkbench({ report, decision: deepDecision });
+  const raiseSizes = wb.actionOptions
+    .filter((o) => o.key === 'raise')
+    .map((o) => o.sizePctPot);
+  assert.ok(raiseSizes.length >= 2, `Expected multiple postflop bet sizes, got ${JSON.stringify(raiseSizes)}`);
+  assert.ok(raiseSizes.includes(33), `Expected 33% c-bet option on dry K-high flop, got ${JSON.stringify(raiseSizes)}`);
+  assert.ok(!raiseSizes.every((s) => s === 125), 'Postflop bet sizes must not collapse to 125% only');
+
+  const totalFreq = wb.actionOptions.reduce((s, o) => s + o.gtoFreqPct, 0);
+  assert.equal(totalFreq, 100, `Action option frequencies must sum to 100, got ${totalFreq}`);
+});

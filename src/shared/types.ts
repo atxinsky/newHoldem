@@ -119,6 +119,7 @@ export interface HandReplayAction {
   street: StreetPhase;
   playerId: string;
   playerName: string;
+  actionType?: string;
   actionLabel: string;
   amountAdded: number;
   potAfter: number;
@@ -165,6 +166,12 @@ export interface HandReviewDecisionEvidence {
   preflopMix: { raise: number; call: number; fold: number } | null;
   betToPotPct: number | null;
   spr: number;
+  facingRaises?: number;
+  facingBetBB?: number;
+  effectiveStackBB?: number;
+  isHeadsUp?: boolean;
+  heroIsPfa?: boolean;
+  drawLabel?: string | null;
 }
 
 export interface HandReviewHeroDecision {
@@ -192,6 +199,7 @@ export interface HandReviewStreetSection {
     step: number;
     actorId: string;
     actorName: string;
+    actorPosition?: string;
     isHero: boolean;
     actionType: string;
     actionLabel: string;
@@ -256,10 +264,19 @@ export interface HandReviewReport {
   showdownOpponents: Array<{
     id: string;
     name: string;
+    position?: string;
     holeCards: Card[];
     handName: string;
     netChange: number;
     isWinner: boolean;
+  }>;
+  participants?: Array<{
+    id: string;
+    name: string;
+    position: string;
+    isHero: boolean;
+    folded: boolean;
+    netChange: number;
   }>;
   headline: string;
   overallSummary: string;

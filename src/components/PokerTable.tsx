@@ -30,7 +30,11 @@ import {
 } from '../shared/playerProfile';
 import { resolveNextHandStarter } from '../shared/pokerEngine';
 import { resolveTableHotkeyAction } from '../shared/tableHotkeys';
-import { getHandOverviewStats, PHASE_STAGE_LABELS } from '../shared/tableOverview';
+import {
+  getHandOverviewStats,
+  PHASE_STAGE_LABELS,
+  resolveSeatPositions,
+} from '../shared/tableOverview';
 import type {
   BotChatStatus,
   ChatMessage,
@@ -624,6 +628,17 @@ export function PokerTable({
     ? table.previewNextBlinds.bigBlindSeatIndex
     : table.bigBlindSeatIndex;
 
+  const seatPositionMap = useMemo(
+    () =>
+      resolveSeatPositions({
+        players: table.players,
+        dealerSeatIndex: displayDealerSeat,
+        smallBlindSeatIndex: displaySbSeat,
+        bigBlindSeatIndex: displayBbSeat,
+      }),
+    [table.players, displayDealerSeat, displaySbSeat, displayBbSeat]
+  );
+
   const nextHandSeconds =
     table.phase === 'showdown' && table.autoNextHandEnabled && table.nextHandAt
       ? Math.max(0, Math.ceil((table.nextHandAt - now) / 1000))
@@ -903,15 +918,45 @@ export function PokerTable({
                 aria-label="本局状态"
                 className="pointer-events-auto relative z-30 inline-flex items-center gap-3 sm:gap-4 rounded-full border border-white/[0.08] bg-[#0A0C0E]/82 backdrop-blur-md px-4 py-1 text-xs shadow-[0_6px_20px_rgba(0,0,0,0.45)]"
               >
-                <div className="flex items-baseline gap-1.5">
-                  <span className="text-[11px] text-[#85908B]">底池</span>
-                  <span
-                    data-testid="pot-amount"
-                    className="font-mono-num text-sm font-bold text-[#ECCF8E]"
-                  >
-                    {overview.pot.toLocaleString()}
-                  </span>
-                </div>
+                {overview.isActiveHand && overview.currentStreetBets > 0 ? (
+                  <div className="flex items-baseline gap-2 sm:gap-2.5">
+                    <div className="flex items-baseline gap-1">
+                      <span className="text-[11px] text-[#7E8984]">上街底池</span>
+                      <span
+                        data-testid="previous-street-pot"
+                        className="font-mono-num text-xs sm:text-sm font-semibold text-[#C8D3CD]"
+                      >
+                        {overview.previousStreetPot.toLocaleString()}
+                      </span>
+                    </div>
+                    <span aria-hidden="true" className="text-white/15">·</span>
+                    <div className="flex items-baseline gap-1">
+                      <span className="text-[11px] text-[#85908B]">总底池</span>
+                      <span
+                        data-testid="pot-amount"
+                        className="font-mono-num text-sm font-bold text-[#ECCF8E]"
+                      >
+                        {overview.pot.toLocaleString()}
+                      </span>
+                    </div>
+                    <span
+                      data-testid="current-street-bets"
+                      className="hidden sm:inline font-mono-num text-[11px] text-[#8CC9AA]"
+                    >
+                      (本街 +{overview.currentStreetBets.toLocaleString()})
+                    </span>
+                  </div>
+                ) : (
+                  <div className="flex items-baseline gap-1.5">
+                    <span className="text-[11px] text-[#85908B]">底池</span>
+                    <span
+                      data-testid="pot-amount"
+                      className="font-mono-num text-sm font-bold text-[#ECCF8E]"
+                    >
+                      {overview.pot.toLocaleString()}
+                    </span>
+                  </div>
+                )}
 
                 <span aria-hidden="true" className="h-3 w-px bg-white/[0.1]" />
 
@@ -982,6 +1027,7 @@ export function PokerTable({
                   <SeatNode
                     key={opp.id}
                     player={opp}
+                    positionLabel={seatPositionMap.get(opp.id)}
                     syncedProfile={oppProfile}
                     isSelf={false}
                     isTurn={table.currentTurnPlayerId === opp.id}
@@ -1024,9 +1070,16 @@ export function PokerTable({
                     <div className="text-[11px] text-[#9BC4B2]">
                       {table.allInRunout ? 'All-in 自动逐街发牌' : PHASE_LABELS[table.phase]}
                     </div>
-                    <div className="font-mono-num text-sm font-bold text-[#F5E4B8]">
-                      底池 {table.pot.toLocaleString()}
-                    </div>
+                    {(() => {
+                      const mobileStats = getHandOverviewStats(table);
+                      return (
+                        <div className="font-mono-num text-sm font-bold text-[#F5E4B8]">
+                          {mobileStats.isActiveHand && mobileStats.currentStreetBets > 0
+                            ? `上街 ${mobileStats.previousStreetPot.toLocaleString()} · 总池 ${mobileStats.pot.toLocaleString()}`
+                            : `底池 ${mobileStats.pot.toLocaleString()}`}
+                        </div>
+                      );
+                    })()}
                   </div>
                 </div>
                 <div className="text-right font-mono-num text-[11px] text-[#9BC4B2]">
@@ -1263,6 +1316,7 @@ export function PokerTable({
           {selfPlayer && (
             <SeatNode
               player={selfPlayer}
+              positionLabel={seatPositionMap.get(selfPlayer.id)}
               syncedProfile={resolvePlayerAvatarProfile(
                 selfPlayer,
                 leaderboard,

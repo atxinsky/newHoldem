@@ -38,6 +38,7 @@ export interface SessionKeyHandItem {
   handNumber: number;
   canonicalHand: string | null;
   heroPosition: string;
+  opponentPositions?: string;
   heroFinalHandName: string | null;
   pot: number;
   netChips: number;
@@ -200,10 +201,33 @@ export function buildSessionReviewSummary(
       isBookmarked,
     });
 
+    const opponentPosList: string[] = [];
+    if (report.participants && report.participants.length > 0) {
+      const nonHero = report.participants.filter((p) => !p.isHero);
+      const activeOpps = nonHero.filter((p) => !p.folded);
+      const source = activeOpps.length > 0 ? activeOpps : nonHero;
+      for (const opp of source) {
+        if (opp.position && !opponentPosList.includes(opp.position)) {
+          opponentPosList.push(opp.position);
+        }
+      }
+    } else if (report.showdownOpponents.length > 0) {
+      for (const opp of report.showdownOpponents) {
+        if (opp.position && !opponentPosList.includes(opp.position)) {
+          opponentPosList.push(opp.position);
+        }
+      }
+    }
+    const opponentPositions =
+      opponentPosList.length > 0
+        ? `vs ${opponentPosList.slice(0, 3).join('/')}${opponentPosList.length > 3 ? '…' : ''}`
+        : undefined;
+
     itemByHand.set(report.handNumber, {
       handNumber: report.handNumber,
       canonicalHand: report.canonicalHand,
       heroPosition: report.heroPosition,
+      opponentPositions,
       heroFinalHandName: report.heroFinalHandName,
       pot: report.pot,
       netChips: report.netChips,
@@ -428,6 +452,6 @@ export function buildSessionReviewSummary(
     sessionStrengths: sessionStrengths.slice(0, 3),
     sessionLeaks: sessionLeaks.slice(0, 3),
     sessionProfileContext,
-    defaultSelectedHandNumber: keyHands[0]?.handNumber ?? allHands[0]?.handNumber ?? null,
+    defaultSelectedHandNumber: allHands[0]?.handNumber ?? keyHands[0]?.handNumber ?? null,
   };
 }

@@ -20,6 +20,7 @@ export interface SeatNudgeFx {
 
 interface SeatNodeProps {
   player: ClientPlayerView;
+  positionLabel?: string;
   isSelf: boolean;
   isTurn: boolean;
   isDealer: boolean;
@@ -49,6 +50,7 @@ function isCardInSet(card: Card, set: Card[]): boolean {
 
 export function SeatNode({
   player,
+  positionLabel,
   isSelf,
   isTurn,
   isDealer,
@@ -110,6 +112,36 @@ export function SeatNode({
 
   const isFolded = player.inHand && player.folded && !isWinner;
   const dimmed = player.folded || !player.inHand;
+  const showNonBlindPosition = Boolean(positionLabel && !isDealer && !isSmallBlind && !isBigBlind);
+  const persistentActionText = (() => {
+    if (!player.inHand || isFolded || isWinner) return null;
+    if (player.allIn) {
+      return player.currentBet > 0 ? `全下 ${player.currentBet.toLocaleString()}` : '全下';
+    }
+    if (player.lastActionLabel) {
+      return player.lastActionLabel;
+    }
+    if (player.currentBet > 0) {
+      return `下注 ${player.currentBet.toLocaleString()}`;
+    }
+    return null;
+  })();
+  const persistentActionTone = (() => {
+    if (!persistentActionText) return '';
+    if (player.allIn || persistentActionText.includes('全下')) {
+      return 'border-[#D4A853]/70 bg-[#21180B]/94 text-[#F6DF9F]';
+    }
+    if (persistentActionText.includes('加注') || persistentActionText.includes('下注')) {
+      return 'border-[#C98574]/60 bg-[#201311]/94 text-[#F2CFC5]';
+    }
+    if (persistentActionText.includes('跟注')) {
+      return 'border-[#579D7E]/55 bg-[#0F1E18]/94 text-[#A7DFC4]';
+    }
+    if (persistentActionText.includes('小盲') || persistentActionText.includes('大盲')) {
+      return 'border-white/[0.12] bg-[#0B0E10]/90 text-[#A8B4AE]';
+    }
+    return 'border-[#64829E]/50 bg-[#0F171E]/94 text-[#B8D0E4]';
+  })();
   const hasTimedTurn = turnTimeoutSec > 0 && secondsRemaining !== null;
   const turnPct =
     isTurn && hasTimedTurn
@@ -216,7 +248,7 @@ export function SeatNode({
               </div>
             ))}
 
-          {(isDealer || isSmallBlind || isBigBlind) && (
+          {(isDealer || isSmallBlind || isBigBlind || showNonBlindPosition) && (
             <div className="absolute -top-2.5 right-2.5 z-20 flex items-center gap-1">
               {isDealer && (
                 <span
@@ -246,6 +278,15 @@ export function SeatNode({
                 >
                   <span className="font-mono-num font-bold text-[#E8CF96]">BB</span>
                   <span>大盲</span>
+                </span>
+              )}
+              {showNonBlindPosition && (
+                <span
+                  title={`当前位置 (${positionLabel})`}
+                  data-testid={`badge-pos-${player.id}`}
+                  className="inline-flex h-5 items-center rounded-full border border-white/[0.18] bg-[#121619]/95 px-2 font-mono-num text-[10px] font-semibold tracking-tight text-[#D5DDD8] shadow-[0_2px_6px_rgba(0,0,0,0.55)]"
+                >
+                  {positionLabel}
                 </span>
               )}
             </div>
@@ -427,7 +468,7 @@ export function SeatNode({
           </div>
         )}
 
-        {(isDealer || isSmallBlind || isBigBlind) && (
+        {(isDealer || isSmallBlind || isBigBlind || showNonBlindPosition) && (
           <div className="absolute -top-2.5 right-2 z-20 flex items-center gap-1">
             {isDealer && (
               <span
@@ -457,6 +498,15 @@ export function SeatNode({
               >
                 <span className="font-mono-num font-bold text-[#E8CF96]">BB</span>
                 <span>大盲</span>
+              </span>
+            )}
+            {showNonBlindPosition && (
+              <span
+                title={`当前位置 (${positionLabel})`}
+                data-testid={`badge-pos-${player.id}`}
+                className="inline-flex h-[19px] items-center rounded-full border border-white/[0.18] bg-[#121619]/95 px-2 font-mono-num text-[9.5px] font-semibold tracking-tight text-[#D5DDD8] shadow-[0_2px_6px_rgba(0,0,0,0.55)]"
+              >
+                {positionLabel}
               </span>
             )}
           </div>
@@ -636,6 +686,19 @@ export function SeatNode({
             />
           </div>
         ))}
+
+      {/* Persistent Current-Street Action & Bet Pill (remains readable throughout the street) */}
+      {persistentActionText && (
+        <div
+          data-testid={`seat-street-action-${player.id}`}
+          className={`pointer-events-none inline-flex items-center gap-1.5 rounded-full border px-2.5 py-0.5 font-mono-num text-[10.5px] font-semibold shadow-[0_3px_10px_rgba(0,0,0,0.5)] backdrop-blur-sm ${persistentActionTone}`}
+        >
+          <span>{persistentActionText}</span>
+          {player.currentBet > 0 && !persistentActionText.includes(String(player.currentBet)) && (
+            <span className="text-[#E8CF96]">· {player.currentBet.toLocaleString()}</span>
+          )}
+        </div>
+      )}
 
       {/* Showdown / All-in / Manually Revealed Opponent Cards + Hand Category */}
       {player.holeCards && player.holeCards.length > 0 ? (

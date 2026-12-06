@@ -179,3 +179,109 @@ test('generateHandReview flags poor preflop call with 72o facing large raise as 
   assert.ok(report.lessonsLearned.length >= 1);
   assert.ok(report.teaching.topic.length > 0);
 });
+
+test('generateHandReview preserves check-through streets, fold decisions, and player positions (Issue #11)', () => {
+  const table = createTableState('REV_CHECK_FOLD', 10, 20, 2000);
+  addPlayerToTable(table, { id: 'hero', name: 'Hero', chips: 2000 });
+  addPlayerToTable(table, { id: 'bot1', name: '陈默', chips: 2000, isBot: true });
+  addPlayerToTable(table, { id: 'bot2', name: '林澈', chips: 2000, isBot: true });
+  startNewHand(table, () => 0.35, 1000);
+
+  // Everyone checks/calls preflop to reach flop, then checks flop and turn, hero folds river
+  const actAll = (fn: (id: string) => { type: 'fold' | 'check' | 'call' | 'raise'; amount?: number }) => {
+    let guard = 0;
+    while (table.currentTurnPlayerId && guard++ < 40) {
+      const id = table.currentTurnPlayerId;
+      const res = applyPlayerAction(table, id, fn(id), 1000 + guard * 50);
+      assert.equal(res.ok, true, `Action failed for ${id}: ${res.error}`);
+    }
+  };
+
+  actAll((id) => {
+    if (table.phase === 'preflop') {
+      const p = table.players.find((x) => x.id === id)!;
+      return p.currentBet < table.currentBet ? { type: 'call' } : { type: 'check' };
+    }
+    if (table.phase === 'flop' || table.phase === 'turn') {
+      return { type: 'check' };
+    }
+    // River: first non-hero bets 40, hero folds, other calls or folds
+    if (id === 'hero') {
+      return table.currentBet > 0 ? { type: 'fold' } : { type: 'check' };
+    }
+    if (table.currentBet === 0) {
+      return { type: 'raise', amount: 40 };
+    }
+    return { type: 'fold' };
+  });
+
+  assert.equal(table.phase, 'showdown');
+  const record = table.handHistory[table.handHistory.length - 1];
+  const report = generateHandReview({ record, heroId: 'hero', startingChips: 2000 });
+  assert.ok(report);
+
+  // All 4 streets including check-only flop & turn and hero-fold river MUST be present!
+  assert.deepEqual(
+    report.streets.map((s) => s.street),
+    ['preflop', 'flop', 'turn', 'river']
+  );
+  const flopStreet = report.streets.find((s) => s.street === 'flop')!;
+  const turnStreet = report.streets.find((s) => s.street === 'turn')!;
+  const riverStreet = report.streets.find((s) => s.street === 'river')!;
+  assert.ok(flopStreet.heroDecisions.some((d) => d.actualActionType === 'check'));
+  assert.ok(turnStreet.heroDecisions.some((d) => d.actualActionType === 'check'));
+  assert.ok(riverStreet.heroDecisions.some((d) => d.actualActionType === 'fold'));
+
+  // Every event & participant carries position tags
+  assert.ok(report.participants && report.participants.length === 3);
+  assert.ok(flopStreet.events.every((e) => typeof e.actorPosition === 'string' && e.actorPosition.length > 0));
+});
+
+test('generateHandReview recognizes postflop nut flush draw semi-bluff rather than penalizing raw equity', () => {
+  const table = createTableState('REV_DRAW', 10, 20, 2000);
+  addPlayerToTable(table, { id: 'hero', name: 'Hero', chips: 2000 });
+  addPlayerToTable(table, { id: 'bot1', name: '陈默', chips: 2000, isBot: true });
+  startNewHand(table, () => 0.4, 1000);
+
+  const hero = table.players.find((p) => p.id === 'hero')!;
+  const bot = table.players.find((p) => p.id === 'bot1')!;
+  hero.holeCards = [
+    { suit: 'spades', rank: 14 },
+    { suit: 'spades', rank: 5 },
+  ];
+  bot.holeCards = [
+    { suit: 'hearts', rank: 13 },
+    { suit: 'diamonds', rank: 11 },
+  ];
+
+  // Hero opens preflop, bot calls
+  if (table.currentTurnPlayerId === 'hero') {
+    applyPlayerAction(table, 'hero', { type: 'raise', amount: 60 }, 1050);
+    applyPlayerAction(table, 'bot1', { type: 'call' }, 1100);
+  } else {
+    applyPlayerAction(table, 'bot1', { type: 'call' }, 1050);
+    applyPlayerAction(table, 'hero', { type: 'raise', amount: 60 }, 1100);
+    applyPlayerAction(table, 'bot1', { type: 'call' }, 1150);
+  }
+
+  // Force two-spade K-8-2 flop -> Hero holds Nut Flush Draw (As5s)
+  table.communityCards = [
+    { suit: 'spades', rank: 13 },
+    { suit: 'spades', rank: 8 },
+    { suit: 'diamonds', rank: 2 },
+  ];
+  if (table.currentTurnPlayerId === 'bot1') {
+    applyPlayerAction(table, 'bot1', { type: 'check' }, 1200);
+  }
+  applyPlayerAction(table, 'hero', { type: 'raise', amount: 80 }, 1250);
+  applyPlayerAction(table, 'bot1', { type: 'fold' }, 1300);
+
+  const record = table.handHistory[table.handHistory.length - 1];
+  const report = generateHandReview({ record, heroId: 'hero', startingChips: 2000 });
+  assert.ok(report);
+  const flopDec = report.streets.find((s) => s.street === 'flop')?.heroDecisions[0];
+  assert.ok(flopDec);
+  assert.match(flopDec.evidence.drawLabel ?? '', /坚果同花听牌/);
+  assert.equal(flopDec.verdict, 'optimal');
+  assert.match(flopDec.analysis, /半诈唬/);
+});

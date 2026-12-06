@@ -652,6 +652,7 @@ function recordActionAndPot(
     street: state.phase,
     playerId: params.playerId,
     playerName: params.playerName,
+    actionType: params.actionType,
     actionLabel: params.actionLabel,
     amountAdded: params.amountAdded,
     potAfter: state.pot,

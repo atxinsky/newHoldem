@@ -437,7 +437,7 @@ export function GtoSpotInspector({
 
                     return (
                       <div
-                        key={opt.key}
+                        key={opt.id ?? `${opt.key}-${opt.sizePctPot ?? 'base'}`}
                         className={`py-2.5 px-2 space-y-1.5 ${
                           opt.isHeroAction ? 'bg-[#D4A853]/[0.06]' : ''
                         }`}

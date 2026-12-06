@@ -2,6 +2,7 @@ import { Component, type ReactNode, useEffect, useRef, useState } from 'react';
 import * as THREE from 'three';
 import { OrbitControls } from 'three/examples/jsm/controls/OrbitControls.js';
 import { RoomEnvironment } from 'three/examples/jsm/environments/RoomEnvironment.js';
+import { resolveSeatPositions } from '../shared/tableOverview';
 import type { Card, ClientPlayerView, ClientTableView } from '../shared/types';
 import { type DealStage, soundFx } from '../utils/soundFx';
 import {
@@ -131,9 +132,20 @@ interface ImpactRingFx {
   duration: number;
 }
 
+interface FeltOverlayMarker {
+  key: string;
+  positionTag?: string;
+  amountText: string;
+  tone: 'pot' | 'bet' | 'raise' | 'allin';
+  worldX: number;
+  worldY: number;
+  worldZ: number;
+}
+
 // Pre-allocated scratch math helpers (zero GC inside animation loop)
 const _scratchVecA = new THREE.Vector3();
 const _scratchVecB = new THREE.Vector3();
+const _scratchProj = new THREE.Vector3();
 
 const SHOE_WORLD_POS = new THREE.Vector3(-3.28, 0.14, -0.76);
 const POT_WORLD_POS = new THREE.Vector3(0, 0, -0.84);
@@ -274,6 +286,9 @@ function PokerScene3DInner({
   const mountRef = useRef<HTMLDivElement | null>(null);
   const [contextLost, setContextLost] = useState(false);
   const [webglUnavailable, setWebglUnavailable] = useState(false);
+  const [feltMarkers, setFeltMarkers] = useState<FeltOverlayMarker[]>([]);
+  const feltMarkersRef = useRef<FeltOverlayMarker[]>([]);
+  const feltMarkerElsRef = useRef<Map<string, HTMLDivElement>>(new Map());
   const contextLostRef = useRef(false);
 
   const propsRef = useRef({
@@ -953,7 +968,13 @@ function PokerScene3DInner({
         }
       }
 
-      if (isAmbient || !t) return;
+      if (isAmbient || !t) {
+        if (feltMarkersRef.current.length > 0) {
+          feltMarkersRef.current = [];
+          setFeltMarkers([]);
+        }
+        return;
+      }
 
       const anchors = computeSeatAnchors(t.players, selfId);
       const isNewHand = t.handNumber > prevHandNumber && prevHandNumber !== -1;
@@ -1150,8 +1171,19 @@ function PokerScene3DInner({
         }
       }
 
-      // 4. Showdown payout: push pot chips out to winner's personal stack & clear center pot tower
-      const potDisplayAmount = isShowdownAwarded ? 0 : t.pot;
+      // 4. Showdown payout: push pot chips out to winner's personal stack & clear center pot tower.
+      // During active streets, keep center 3D pot equal to PREVIOUS-street collected chips so
+      // live current-street bets remain visually separated in front of each player until swept!
+      const activeStreetBetsTotal =
+        t.phase === 'preflop' || t.phase === 'flop' || t.phase === 'turn' || t.phase === 'river'
+          ? t.players.reduce((sum, p) => sum + Math.max(0, p.currentBet || 0), 0)
+          : 0;
+      const previousStreetPot = Math.max(0, t.pot - activeStreetBetsTotal);
+      const potDisplayAmount = isShowdownAwarded
+        ? 0
+        : t.phase === 'showdown'
+          ? t.pot
+          : previousStreetPot;
       if (showdownPayoutWave) {
         for (const w of t.winners) {
           const wa = anchors.get(w.playerId);
@@ -1191,6 +1223,54 @@ function PokerScene3DInner({
           potStackMeta
         );
       }
+
+      // Build projected on-felt chip & position labels for active street readability
+      const nextMarkers: FeltOverlayMarker[] = [];
+      const isLiveStreet =
+        !isAmbient &&
+        (t.phase === 'preflop' || t.phase === 'flop' || t.phase === 'turn' || t.phase === 'river');
+      if (isLiveStreet) {
+        const posMap = resolveSeatPositions({
+          players: t.players,
+          dealerSeatIndex: t.dealerSeatIndex,
+          smallBlindSeatIndex: t.smallBlindSeatIndex,
+          bigBlindSeatIndex: t.bigBlindSeatIndex,
+        });
+        if (previousStreetPot > 0) {
+          nextMarkers.push({
+            key: 'felt-pot',
+            positionTag: '上街底池',
+            amountText: previousStreetPot.toLocaleString(),
+            tone: 'pot',
+            worldX: POT_WORLD_POS.x,
+            worldY: Math.max(0.18, potSlot.topY + 0.12),
+            worldZ: POT_WORLD_POS.z,
+          });
+        }
+        for (const p of t.players) {
+          const a = anchors.get(p.id);
+          if (!a || p.currentBet <= 0) continue;
+          const bSlot = stacks.get(`bet:${p.id}`);
+          const posTag = posMap.get(p.id);
+          const lbl = p.lastActionLabel ?? '';
+          const tone: FeltOverlayMarker['tone'] = p.allIn
+            ? 'allin'
+            : lbl.includes('加注') || lbl.includes('下注')
+              ? 'raise'
+              : 'bet';
+          nextMarkers.push({
+            key: `felt-bet-${p.id}`,
+            positionTag: posTag,
+            amountText: p.currentBet.toLocaleString(),
+            tone,
+            worldX: a.betPos.x,
+            worldY: Math.max(0.14, (bSlot?.topY ?? 0.08) + 0.09),
+            worldZ: a.betPos.z,
+          });
+        }
+      }
+      feltMarkersRef.current = nextMarkers;
+      setFeltMarkers(nextMarkers);
 
       for (const key of Array.from(stacks.keys())) {
         if (!activeStackKeys.has(key)) {
@@ -1740,6 +1820,26 @@ function PokerScene3DInner({
         softwareDrawInFlight = true;
       }
       renderer.render(scene, camera);
+
+      // Project 3D felt bet & pot plaques into 2D screen space (zero React state churn)
+      const activeMarkers = feltMarkersRef.current;
+      if (activeMarkers.length > 0 && container) {
+        const cw = container.clientWidth || window.innerWidth;
+        const ch = container.clientHeight || window.innerHeight;
+        for (const m of activeMarkers) {
+          const el = feltMarkerElsRef.current.get(m.key);
+          if (!el) continue;
+          _scratchProj.set(m.worldX, m.worldY, m.worldZ).project(camera);
+          if (_scratchProj.z > 1 || _scratchProj.z < -1) {
+            el.style.opacity = '0';
+            continue;
+          }
+          const sx = (_scratchProj.x * 0.5 + 0.5) * cw;
+          const sy = (-_scratchProj.y * 0.5 + 0.5) * ch;
+          el.style.opacity = '1';
+          el.style.transform = `translate3d(${sx.toFixed(1)}px, ${sy.toFixed(1)}px, 0) translate(-50%, -100%)`;
+        }
+      }
       if (isSoftwareGl) {
         const dealerMoving =
           dealerButtonModel.group.visible &&
@@ -1857,6 +1957,40 @@ function PokerScene3DInner({
   return (
     <div className="pointer-events-auto absolute inset-0 overflow-hidden bg-[#090B0C]">
       <div ref={mountRef} className="h-full w-full" aria-label="Three.js 3D 德州扑克桌面" />
+      {feltMarkers.length > 0 && !ambientOnly && (
+        <div
+          aria-hidden="true"
+          className="pointer-events-none absolute inset-0 z-[4] overflow-hidden select-none"
+        >
+          {feltMarkers.map((m) => {
+            const toneClass =
+              m.tone === 'pot'
+                ? 'border-[#D4A853]/55 bg-[#0A0D0E]/86 text-[#E8CF96]'
+                : m.tone === 'allin'
+                  ? 'border-[#D4A853]/80 bg-[#21170A]/92 text-[#F7E09E]'
+                  : m.tone === 'raise'
+                    ? 'border-[#C98574]/65 bg-[#1D1110]/90 text-[#F2D3CA]'
+                    : 'border-white/[0.16] bg-[#0B0F11]/86 text-[#E6ECE8]';
+            return (
+              <div
+                key={m.key}
+                data-testid={m.key}
+                ref={(el) => {
+                  if (el) feltMarkerElsRef.current.set(m.key, el);
+                  else feltMarkerElsRef.current.delete(m.key);
+                }}
+                style={{ opacity: 0, willChange: 'transform' }}
+                className={`absolute top-0 left-0 inline-flex items-center gap-1 rounded-full border px-2 py-0.5 font-mono-num text-[10.5px] font-semibold leading-tight shadow-[0_3px_10px_rgba(0,0,0,0.65)] backdrop-blur-sm ${toneClass}`}
+              >
+                {m.positionTag && (
+                  <span className="text-[9.5px] font-medium opacity-80">{m.positionTag}</span>
+                )}
+                <span>{m.amountText}</span>
+              </div>
+            );
+          })}
+        </div>
+      )}
       {contextLost && (
         <div className="absolute inset-0 flex items-center justify-center bg-[#090B0C]/90 text-sm text-[#D4A853]">
           正在恢复 3D 桌面渲染上下文…

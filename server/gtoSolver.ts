@@ -152,6 +152,10 @@ export function validateSpotRequest(
       heroActualAction: action,
       heroActualLabel: typeof r.heroActualLabel === 'string' && r.heroActualLabel.trim() ? r.heroActualLabel.trim().slice(0, 32) : action,
       heroBetChips: typeof r.heroBetChips === 'number' && Number.isFinite(r.heroBetChips) ? Math.max(0, r.heroBetChips) : undefined,
+      facingRaises: typeof r.facingRaises === 'number' && Number.isFinite(r.facingRaises) ? Math.max(0, Math.min(5, Math.floor(r.facingRaises))) : undefined,
+      facingBetBB: typeof r.facingBetBB === 'number' && Number.isFinite(r.facingBetBB) ? Math.max(0, Math.min(500, r.facingBetBB)) : undefined,
+      isHeadsUp: typeof r.isHeadsUp === 'boolean' ? r.isHeadsUp : undefined,
+      heroIsPfa: typeof r.heroIsPfa === 'boolean' ? r.heroIsPfa : undefined,
       allowAsyncSolver: Boolean(r.allowAsyncSolver),
     },
   };
@@ -315,16 +319,24 @@ function synthesizeReportFromSpotRequest(req: GtoSpotAnalysisRequest): HandRevie
 
   const gtoPos = mapPositionToGto(req.heroPosition);
   const effectiveStackBB = req.effectiveStackChips / Math.max(1, req.bigBlind);
+  const resolvedFacingRaises =
+    req.facingRaises !== undefined
+      ? req.facingRaises
+      : req.toCallChips > req.bigBlind
+        ? 1
+        : 0;
+  const resolvedFacingBetBB =
+    req.facingBetBB ?? (req.toCallChips + req.bigBlind) / Math.max(1, req.bigBlind);
+  const resolvedIsHeadsUp = Boolean(req.isHeadsUp);
 
   if (req.street === 'preflop' && req.heroHoleCards.length === 2) {
-    const facingRaises = req.toCallChips > req.bigBlind ? 1 : 0;
     const mix = getGtoPreflopMix({
       holeCards: req.heroHoleCards,
       position: gtoPos,
-      facingRaises,
-      facingBetBB: (req.toCallChips + req.bigBlind) / Math.max(1, req.bigBlind),
+      facingRaises: resolvedFacingRaises,
+      facingBetBB: resolvedFacingBetBB,
       effectiveStackBB,
-      isHeadsUp: false,
+      isHeadsUp: resolvedIsHeadsUp,
       canCheck: !facingBet,
     });
     preflopMix = {
@@ -334,7 +346,7 @@ function synthesizeReportFromSpotRequest(req: GtoSpotAnalysisRequest): HandRevie
     };
     if (mix.raise >= mix.call && mix.raise >= mix.fold && mix.raise > 0.2) {
       recommendedAction = 'raise';
-      recommendedLabel = effectiveStackBB <= 15 ? 'Nash 短码全下' : facingRaises === 0 ? '标准开池加注' : '价值/均衡 3-Bet';
+      recommendedLabel = effectiveStackBB <= 15 ? 'Nash 短码全下' : resolvedFacingRaises === 0 ? '标准开池加注' : '价值/均衡 3-Bet';
     } else if (!facingBet) {
       recommendedAction = 'check';
       recommendedLabel = '大盲过牌看翻牌';
@@ -449,6 +461,11 @@ function synthesizeReportFromSpotRequest(req: GtoSpotAnalysisRequest): HandRevie
                   ? Math.round((req.heroBetChips / req.potBeforeChips) * 100)
                   : null,
               spr,
+              facingRaises: resolvedFacingRaises,
+              facingBetBB: round1(resolvedFacingBetBB),
+              effectiveStackBB: round1(effectiveStackBB),
+              isHeadsUp: resolvedIsHeadsUp,
+              heroIsPfa: req.heroIsPfa,
             },
             analysis: '',
             suggestion: '',
@@ -494,13 +511,15 @@ export async function solveGtoSpotServer(
     iso.canonicalHoleCards.length === 2 ? toCanonicalHandKey(iso.canonicalHoleCards) : 'NONE';
 
   const cacheKey = [
-    'gto:v2',
+    'gto:v3',
     req.street,
     iso.canonicalBoardKey,
     bucketPotBB(potBB),
     bucketSpr(spr),
     req.heroPosition,
     req.toCallChips > 0 ? 'facing_bet' : 'unopened',
+    `r${req.facingRaises ?? (req.toCallChips > req.bigBlind ? 1 : 0)}`,
+    req.isHeadsUp ? 'hu' : '6max',
     heroCanonKey,
     req.heroActualAction,
   ].join(':');
@@ -580,12 +599,41 @@ export async function solveGtoSpotServer(
   let evGradeLabel = baseData.evGradeLabel;
 
   if (heroCell) {
-    actionOptions = baseData.actionOptions.map((opt) => ({
+    const raiseOpts = baseData.actionOptions.filter((o) => o.key === 'raise');
+    const prevRaiseTotal = raiseOpts.reduce((sum, o) => sum + o.gtoFreqPct, 0);
+    const raiseTarget = heroCell.mix.raise;
+    const raiseAlloc = new Map<string, number>();
+    if (raiseOpts.length === 1) {
+      raiseAlloc.set(raiseOpts[0].id ?? 'raise', raiseTarget);
+    } else if (raiseOpts.length > 1) {
+      const weights = raiseOpts.map((o) =>
+        prevRaiseTotal > 0 ? o.gtoFreqPct / prevRaiseTotal : 1 / raiseOpts.length
+      );
+      const raw = weights.map((w) => w * raiseTarget);
+      const floored = raw.map((v) => Math.floor(v));
+      let rem = raiseTarget - floored.reduce((a, b) => a + b, 0);
+      const order = raw
+        .map((v, idx) => ({ idx, frac: v - floored[idx] }))
+        .sort((a, b) => b.frac - a.frac);
+      for (let i = 0; i < rem; i += 1) {
+        floored[order[i % order.length].idx] += 1;
+      }
+      raiseOpts.forEach((o, idx) => {
+        raiseAlloc.set(o.id ?? `raise-${idx}`, floored[idx]);
+      });
+    }
+
+    actionOptions = baseData.actionOptions.map((opt, idx) => ({
       ...opt,
-      gtoFreqPct: heroCell.mix[opt.key],
+      gtoFreqPct:
+        opt.key === 'raise'
+          ? (raiseAlloc.get(opt.id ?? `raise-${idx}`) ?? heroCell.mix.raise)
+          : heroCell.mix[opt.key],
     }));
     const bestEv = Math.max(...actionOptions.map((o) => o.evBB));
-    const heroOpt = actionOptions.find((o) => o.key === req.heroActualAction);
+    const heroOpt =
+      actionOptions.find((o) => o.isHeroAction) ??
+      actionOptions.find((o) => o.key === req.heroActualAction);
     const heroEv = heroOpt ? heroOpt.evBB : baseData.heroActionEvBB;
     evLossBB = round2(Math.max(0, bestEv - heroEv));
     const gradeInfo = classifyEvLossGrade(evLossBB, potBB);

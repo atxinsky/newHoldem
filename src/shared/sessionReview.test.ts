@@ -227,3 +227,17 @@ test('buildSessionReviewSummary detects repeated street mistakes and handles emp
   assert.ok(repeated.sessionLeaks.some((l) => l.includes('翻前累计出现 2 次关键失误')));
   assert.ok(repeated.sessionLeaks.some((l) => l.includes('翻前位置纪律')));
 });
+
+test('buildSessionReviewSummary pins latest hand as default and exposes opponent position summary', () => {
+  const r1 = makeMockReport({ handNumber: 1, netChips: -120, pot: 260, heroPosition: 'BTN' });
+  const r2 = makeMockReport({ handNumber: 2, netChips: 40, pot: 90, heroPosition: 'CO' });
+  r2.participants = [
+    { id: 'hero-1', name: '测试牌手', position: 'CO', isHero: true, folded: false, netChange: 40 },
+    { id: 'bot-1', name: '陈默', position: 'BB', isHero: false, folded: false, netChange: -40 },
+  ];
+
+  const summary = buildSessionReviewSummary({ reports: [r1, r2] });
+  assert.equal(summary.defaultSelectedHandNumber, 2);
+  assert.equal(summary.allHands[0].handNumber, 2);
+  assert.equal(summary.allHands[0].opponentPositions, 'vs BB');
+});

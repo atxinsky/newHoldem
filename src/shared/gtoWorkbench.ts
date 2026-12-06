@@ -1,3 +1,8 @@
+import {
+  getGtoPreflopMixForKey,
+  getPostflopReachPctForKey,
+  normalizeToGtoPosition,
+} from './gtoPreflopRanges';
 import type {
   Card,
   DecisionVerdict,
@@ -36,6 +41,7 @@ export interface GtoSolverMeta {
 }
 
 export interface GtoActionOption {
+  id?: string;
   key: GtoActionKey;
   label: string;
   sizePctPot?: number;
@@ -168,6 +174,10 @@ export interface GtoSpotAnalysisRequest {
   heroActualAction: GtoActionKey;
   heroActualLabel: string;
   heroBetChips?: number;
+  facingRaises?: number;
+  facingBetBB?: number;
+  isHeadsUp?: boolean;
+  heroIsPfa?: boolean;
   allowAsyncSolver?: boolean;
 }
 
@@ -861,6 +871,10 @@ export interface BuildMatrixParams {
   heroPosition: string;
   heroCanonicalHand: string | null;
   facingBet: boolean;
+  facingRaises?: number;
+  facingBetBB?: number;
+  effectiveStackBB?: number;
+  isHeadsUp?: boolean;
   potBB: number;
   potOddsPct: number;
   rangeAdvantagePct: number;
@@ -869,6 +883,177 @@ export interface BuildMatrixParams {
     presetId: NodeLockPresetId;
     confidenceWeight: number; // 0..1
     deviationIntensity: number; // 0..1
+  };
+}
+
+interface PostflopCellEval {
+  madeTier: number; // 0..1 made hand strength vs board
+  drawBonus: number; // 0..0.34 draw equity bonus on flop/turn
+  effectiveStrength: number;
+  hasStrongDraw: boolean;
+  isBlockerBluffCandidate: boolean;
+}
+
+/**
+ * Evaluates a canonical 169 hand cell against visible postflop board cards so
+ * made hands (sets, two-pair, overpairs, top pair, middle/low pair) and draws
+ * (flush draws, OESD/gutshots) receive realistic GTO continue/fold/bluff rates.
+ */
+function evaluateCanonicalCellPostflop(
+  row: number,
+  col: number,
+  kind: 'pair' | 'suited' | 'offsuit',
+  visibleBoard: Card[],
+  street: 'flop' | 'turn' | 'river'
+): PostflopCellEval {
+  const rHigh = (14 - Math.min(row, col)) as number;
+  const rLow = (14 - Math.max(row, col)) as number;
+
+  const boardRankCounts = new Map<number, number>();
+  const boardSuitCounts = new Map<Suit, number>();
+  for (const c of visibleBoard) {
+    const r = Number(c.rank);
+    boardRankCounts.set(r, (boardRankCounts.get(r) ?? 0) + 1);
+    boardSuitCounts.set(c.suit, (boardSuitCounts.get(c.suit) ?? 0) + 1);
+  }
+  const boardRanksDesc = Array.from(boardRankCounts.keys()).sort((a, b) => b - a);
+  const topBoard = boardRanksDesc[0] ?? 10;
+  const secondBoard = boardRanksDesc[1] ?? 7;
+  const thirdBoard = boardRanksDesc[2] ?? 4;
+  const maxBoardSuit = boardSuitCounts.size > 0 ? Math.max(...boardSuitCounts.values()) : 0;
+
+  const highBoardCount = boardRankCounts.get(rHigh) ?? 0;
+  const lowBoardCount = boardRankCounts.get(rLow) ?? 0;
+
+  let madeTier = 0.14;
+  if (kind === 'pair') {
+    if (highBoardCount >= 2) {
+      madeTier = 0.97; // Quads
+    } else if (highBoardCount === 1) {
+      madeTier = 0.92; // Set
+    } else if (rHigh > topBoard) {
+      madeTier = 0.78 + ((rHigh - topBoard) / 12) * 0.08; // Overpair
+    } else if (rHigh > secondBoard) {
+      madeTier = 0.56; // 2nd-tier pocket pair
+    } else if (rHigh > thirdBoard) {
+      madeTier = 0.43; // 3rd-tier pocket pair
+    } else {
+      madeTier = 0.32; // Underpair
+    }
+  } else if (highBoardCount >= 2 || lowBoardCount >= 2) {
+    madeTier = 0.90; // Trips / Full house
+  } else if (highBoardCount >= 1 && lowBoardCount >= 1) {
+    madeTier = rHigh === topBoard ? 0.86 : 0.81; // Two pair
+  } else if (highBoardCount >= 1 || lowBoardCount >= 1) {
+    const pairedRank = highBoardCount >= 1 ? rHigh : rLow;
+    const kickerRank = highBoardCount >= 1 ? rLow : rHigh;
+    if (pairedRank === topBoard) {
+      // Top pair stratified by kicker strength
+      madeTier = kickerRank >= 12 ? 0.76 : kickerRank >= 10 ? 0.69 : 0.61;
+    } else if (pairedRank === secondBoard) {
+      madeTier = kickerRank >= 13 ? 0.55 : 0.48;
+    } else {
+      madeTier = kickerRank >= 13 ? 0.40 : 0.34;
+    }
+  } else {
+    // Unpaired high card / air
+    const twoOvers = rHigh > topBoard && rLow > topBoard;
+    const oneAceOver = rHigh === 14 && topBoard < 14;
+    madeTier = twoOvers ? 0.25 : oneAceOver ? 0.21 : rHigh >= 13 ? 0.16 : 0.10;
+  }
+
+  // Straight check & straight draw evaluation across board + canonical ranks
+  const combinedSet = new Set<number>([...boardRanksDesc, rHigh, rLow]);
+  const hasMadeStraight = (() => {
+    if (combinedSet.has(14) && combinedSet.has(2) && combinedSet.has(3) && combinedSet.has(4) && combinedSet.has(5)) {
+      return true;
+    }
+    for (let hi = 14; hi >= 6; hi -= 1) {
+      if (
+        combinedSet.has(hi) &&
+        combinedSet.has(hi - 1) &&
+        combinedSet.has(hi - 2) &&
+        combinedSet.has(hi - 3) &&
+        combinedSet.has(hi - 4)
+      ) {
+        return true;
+      }
+    }
+    return false;
+  })();
+  if (hasMadeStraight) {
+    madeTier = Math.max(madeTier, 0.89);
+  }
+
+  let drawBonus = 0;
+  let hasStrongDraw = false;
+
+  if (street !== 'river') {
+    const streetScale = street === 'flop' ? 1.0 : 0.62;
+    // Flush & flush draw share for suited canonical cells
+    if (kind === 'suited') {
+      if (maxBoardSuit >= 3) {
+        // 1 of 4 suits makes a flush (weighted share) + nut flush blocker value
+        madeTier = Math.max(madeTier, rHigh >= 13 ? 0.68 : 0.58);
+      } else if (maxBoardSuit === 2) {
+        // ~1/4 of suited combos hold a live flush draw on a two-tone board
+        drawBonus += (rHigh >= 13 ? 0.22 : 0.17) * streetScale;
+        if (rHigh >= 11) hasStrongDraw = true;
+      } else if (street === 'flop') {
+        // Backdoor flush equity on rainbow flops
+        drawBonus += 0.04;
+      }
+    }
+
+    // Straight draws (OESD / Gutshot)
+    if (!hasMadeStraight) {
+      const boardOnly = new Set<number>(boardRanksDesc);
+      let outRanks = 0;
+      for (let r = 2; r <= 14; r += 1) {
+        if (combinedSet.has(r)) continue;
+        const testAll = new Set(combinedSet);
+        testAll.add(r);
+        const testBoard = new Set(boardOnly);
+        testBoard.add(r);
+        const makesAll = (() => {
+          if (testAll.has(14) && testAll.has(2) && testAll.has(3) && testAll.has(4) && testAll.has(5)) return true;
+          for (let hi = 14; hi >= 6; hi -= 1) {
+            if (testAll.has(hi) && testAll.has(hi - 1) && testAll.has(hi - 2) && testAll.has(hi - 3) && testAll.has(hi - 4)) return true;
+          }
+          return false;
+        })();
+        const makesBoard = (() => {
+          if (testBoard.has(14) && testBoard.has(2) && testBoard.has(3) && testBoard.has(4) && testBoard.has(5)) return true;
+          for (let hi = 14; hi >= 6; hi -= 1) {
+            if (testBoard.has(hi) && testBoard.has(hi - 1) && testBoard.has(hi - 2) && testBoard.has(hi - 3) && testBoard.has(hi - 4)) return true;
+          }
+          return false;
+        })();
+        if (makesAll && !makesBoard) outRanks += 1;
+      }
+      if (outRanks >= 2) {
+        drawBonus += 0.20 * streetScale;
+        hasStrongDraw = true;
+      } else if (outRanks === 1) {
+        drawBonus += 0.09 * streetScale;
+      }
+    }
+  } else if (kind === 'suited' && maxBoardSuit >= 3) {
+    madeTier = Math.max(madeTier, rHigh >= 13 ? 0.62 : 0.52);
+  }
+
+  const isBlockerBluffCandidate =
+    madeTier < 0.30 &&
+    ((kind === 'suited' && rHigh === 14) ||
+      (maxBoardSuit >= 3 && rHigh >= 13) ||
+      (rHigh === topBoard + 1 && kind === 'suited'));
+
+  return {
+    madeTier,
+    drawBonus,
+    effectiveStrength: clamp(madeTier + drawBonus, 0.06, 0.99),
+    hasStrongDraw,
+    isBlockerBluffCandidate,
   };
 }
 
@@ -885,112 +1070,136 @@ export function buildCanonical169Matrix(params: BuildMatrixParams): RangeMatrixC
     nodeLockShift,
   } = params;
 
-  const pos = heroPosition.toUpperCase();
-  const posLooseness =
-    pos === 'BTN'
-      ? 0.14
-      : pos === 'CO' || pos === 'SB'
-        ? 0.08
-        : pos === 'BB'
-          ? 0.12
-          : -0.04;
+  const gtoPos = normalizeToGtoPosition(heroPosition);
+  const effectiveStackBB = params.effectiveStackBB ?? 100;
+  const isHeadsUp = Boolean(params.isHeadsUp);
+  // Preflop RFI (facingRaises === 0) must NOT be misclassified as facing a postflop bet!
+  const preflopFacingRaises =
+    params.facingRaises !== undefined
+      ? params.facingRaises
+      : street === 'preflop' && facingBet && (params.facingBetBB ?? 1) > 1.25
+        ? 1
+        : 0;
+  const preflopFacingBetBB =
+    params.facingBetBB ?? (preflopFacingRaises === 0 ? 1 : 2.5);
+  const preflopCanCheck = street === 'preflop' && !facingBet;
 
-  const boardRankSet = new Set<Rank>(visibleBoard.map((c) => c.rank));
   const cells: RangeMatrixCell[] = [];
 
   for (let row = 0; row < 13; row += 1) {
     for (let col = 0; col < 13; col += 1) {
       const { hand, kind } = getCanonicalHandLabel(row, col);
       const baseStrength = intrinsicCellStrength(row, col);
-      const rHigh = (14 - Math.min(row, col)) as Rank;
-      const rLow = (14 - Math.max(row, col)) as Rank;
 
-      // Postflop interaction with board ranks boosts top/second pair & set regions
-      let boardHitBoost = 0;
-      if (street !== 'preflop' && visibleBoard.length > 0) {
-        const hitHigh = boardRankSet.has(rHigh);
-        const hitLow = boardRankSet.has(rLow);
-        if (kind === 'pair' && hitHigh) boardHitBoost = 0.28; // Set
-        else if (hitHigh && hitLow) boardHitBoost = 0.24; // Two pair
-        else if (hitHigh) boardHitBoost = 0.16; // Pair with high card
-        else if (hitLow) boardHitBoost = 0.09; // Pair with low card
-      }
-
-      const effectiveStrength = clamp(
-        baseStrength + boardHitBoost + posLooseness * 0.55 + rangeAdvantagePct * 0.004,
-        0.04,
-        0.99
-      );
-
-      // Reach probability in Hero's range (higher for playable hands)
-      const inRangePct =
-        street === 'preflop'
-          ? 100
-          : Math.round(clamp((baseStrength + posLooseness - 0.18) * 145, 8, 100));
-
-      // Compute GTO equilibrium baseline mix
+      let effectiveStrength: number;
+      let inRangePct: number;
       let rawMix: RangeMatrixMix;
-      if (facingBet) {
-        const callThreshold = clamp(0.32 + (potOddsPct - 20) * 0.004, 0.25, 0.62);
-        if (effectiveStrength >= 0.78) {
-          // Strong value raises / traps
-          const raisePct = clamp(55 + (effectiveStrength - 0.78) * 170, 50, 92);
-          rawMix = { raise: raisePct, call: 100 - raisePct, check: 0, fold: 0 };
-        } else if (effectiveStrength >= callThreshold) {
-          // Medium value + strong draws: mostly call with some mixed raise
-          const bluffRaise = kind === 'suited' && row <= 3 && col >= 7 ? 24 : 8;
-          const callPct = clamp(64 + (effectiveStrength - callThreshold) * 60, 48, 86);
-          const foldPct = Math.max(0, 100 - callPct - bluffRaise);
-          rawMix = { raise: bluffRaise, call: callPct, check: 0, fold: foldPct };
-        } else {
-          // Marginal/weak hands: mostly fold + small blocker bluff-raise frequency
-          const isBlockerBluff = (row === 0 || row === 1) && kind === 'suited';
-          const bluffRaise = isBlockerBluff ? 20 : 0;
-          const marginalCall = effectiveStrength > callThreshold - 0.1 ? 18 : 0;
-          rawMix = {
-            raise: bluffRaise,
-            call: marginalCall,
-            check: 0,
-            fold: Math.max(0, 100 - bluffRaise - marginalCall),
-          };
-        }
-      } else if (street === 'preflop') {
-        // Unopened / RFI preflop mix
-        if (effectiveStrength >= 0.64) {
-          rawMix = { raise: 94, call: 6, check: 0, fold: 0 };
-        } else if (effectiveStrength >= 0.44) {
-          const raisePct = clamp(25 + (effectiveStrength - 0.44) * 320, 15, 88);
-          const callPct = pos === 'SB' || pos === 'BTN' ? 10 : 0;
-          rawMix = {
-            raise: raisePct,
-            call: callPct,
-            check: 0,
-            fold: Math.max(0, 100 - raisePct - callPct),
-          };
-        } else {
-          rawMix = { raise: 0, call: 0, check: 0, fold: 100 };
-        }
+
+      if (street === 'preflop') {
+        // Use the EXACT shared 6-Max / HU / Nash 169-hand GTO preflop blueprint!
+        const mix = getGtoPreflopMixForKey({
+          handKey: hand,
+          position: gtoPos,
+          facingRaises: preflopFacingRaises,
+          facingBetBB: preflopFacingBetBB,
+          effectiveStackBB,
+          isHeadsUp,
+          canCheck: preflopCanCheck,
+        });
+        inRangePct = 100;
+        effectiveStrength = clamp(baseStrength + (mix.raise * 0.25 + mix.call * 0.1), 0.05, 0.99);
+        rawMix = preflopCanCheck
+          ? {
+              raise: mix.raise * 100,
+              call: 0,
+              check: mix.call * 100,
+              fold: mix.fold * 100,
+            }
+          : {
+              raise: mix.raise * 100,
+              call: mix.call * 100,
+              check: 0,
+              fold: mix.fold * 100,
+            };
       } else {
-        // Postflop checked-to Hero (Bet vs Check)
-        const cbetBias = clamp(rangeAdvantagePct * 1.8, -14, 18);
-        if (effectiveStrength >= 0.74) {
-          const betPct = clamp(68 + cbetBias, 45, 94);
-          rawMix = { raise: betPct, call: 0, check: 100 - betPct, fold: 0 };
-        } else if (effectiveStrength >= 0.5) {
-          const betPct = clamp(32 + cbetBias, 15, 62);
-          rawMix = { raise: betPct, call: 0, check: 100 - betPct, fold: 0 };
+        // Postflop: evaluate real hand-tier + draw equity against visibleBoard
+        const postEval = evaluateCanonicalCellPostflop(row, col, kind, visibleBoard, street);
+        effectiveStrength = clamp(postEval.effectiveStrength + rangeAdvantagePct * 0.003, 0.05, 0.99);
+
+        const baseReach = getPostflopReachPctForKey(hand, heroPosition);
+        inRangePct = heroCanonicalHand === hand ? Math.max(35, baseReach) : baseReach;
+
+        if (facingBet) {
+          // MDF-calibrated postflop defense: air folds cleanly, draws & pairs defend
+          const foldThreshold = clamp(0.32 + (potOddsPct - 20) * 0.008, 0.28, 0.62);
+          if (postEval.madeTier >= 0.78) {
+            // Two-pair+, sets, strong overpairs -> Value raise / trap call, 0% fold
+            const raisePct = clamp(48 + (postEval.madeTier - 0.78) * 180, 45, 86);
+            rawMix = { raise: raisePct, call: 100 - raisePct, check: 0, fold: 0 };
+          } else if (postEval.effectiveStrength >= foldThreshold + 0.14) {
+            // Strong top pair / combo draws -> primarily call + selective semi-bluff raise
+            const raisePct = postEval.hasStrongDraw ? 26 : postEval.madeTier >= 0.68 ? 14 : 6;
+            const callPct = clamp(100 - raisePct, 65, 94);
+            rawMix = { raise: raisePct, call: callPct, check: 0, fold: Math.max(0, 100 - raisePct - callPct) };
+          } else if (postEval.effectiveStrength >= foldThreshold) {
+            // Bluff-catchers / middle pairs / marginal draws -> mixed call / fold around MDF
+            const margin = clamp((postEval.effectiveStrength - foldThreshold) / 0.14, 0, 1);
+            const raisePct = postEval.hasStrongDraw ? 12 : 0;
+            const callPct = Math.round(clamp(32 + margin * 46, 28, 78));
+            const foldPct = Math.max(0, 100 - callPct - raisePct);
+            rawMix = { raise: raisePct, call: callPct, check: 0, fold: foldPct };
+          } else if (postEval.effectiveStrength >= foldThreshold - 0.08) {
+            // Weak pairs / gutshots / high overcards -> mostly fold with small peel/bluff-raise
+            const raisePct = postEval.isBlockerBluffCandidate && street !== 'river' ? 10 : 0;
+            const callPct = Math.round(clamp(16 + (postEval.effectiveStrength - (foldThreshold - 0.08)) * 180, 10, 32));
+            rawMix = {
+              raise: raisePct,
+              call: callPct,
+              check: 0,
+              fold: Math.max(0, 100 - raisePct - callPct),
+            };
+          } else {
+            // Pure missed air -> fold cleanly (tiny blocker bluff-raise on select Ax suited only)
+            const bluffRaise = postEval.isBlockerBluffCandidate && street !== 'river' ? 8 : 0;
+            rawMix = {
+              raise: bluffRaise,
+              call: 0,
+              check: 0,
+              fold: 100 - bluffRaise,
+            };
+          }
         } else {
-          // Polarized bluffs: suited connectors / Ax suited blockers bet more than offsuit trash
-          const semiBluff = kind === 'suited' && (row <= 1 || Math.abs(row - col) <= 2) ? 44 : 14;
-          const betPct = clamp(semiBluff + cbetBias * 0.6, 4, 64);
-          rawMix = { raise: betPct, call: 0, check: 100 - betPct, fold: 0 };
+          // Postflop checked-to Hero (Bet vs Check; fold is always 0%)
+          const cbetBias = clamp(rangeAdvantagePct * 1.9, -15, 22);
+          if (postEval.madeTier >= 0.74) {
+            const betPct = clamp(72 + cbetBias, 52, 95);
+            rawMix = { raise: betPct, call: 0, check: 100 - betPct, fold: 0 };
+          } else if (postEval.hasStrongDraw) {
+            // Strong draws semi-bluff frequently
+            const betPct = clamp(58 + cbetBias * 0.8, 35, 82);
+            rawMix = { raise: betPct, call: 0, check: 100 - betPct, fold: 0 };
+          } else if (postEval.madeTier >= 0.46) {
+            // Medium pairs / thin value: bet more on dry high boards, check more on wet/low boards
+            const betPct = clamp(32 + cbetBias, 12, 64);
+            rawMix = { raise: betPct, call: 0, check: 100 - betPct, fold: 0 };
+          } else {
+            // Polarized bluffs: prioritize blocker/draw candidates, check pure trash
+            const baseBluff = postEval.isBlockerBluffCandidate ? 34 : postEval.drawBonus >= 0.06 ? 24 : 8;
+            const betPct = clamp(baseBluff + cbetBias * 0.65, 0, 58);
+            rawMix = { raise: betPct, call: 0, check: 100 - betPct, fold: 0 };
+          }
         }
       }
 
       const gtoMix = normalizeMixTo100(rawMix);
       const baseEvBB = round2(
-        (effectiveStrength - 0.46) * Math.max(2.4, potBB * 0.75) +
-          (kind === 'suited' ? 0.14 : 0)
+        street === 'preflop'
+          ? gtoMix.fold >= 99
+            ? 0
+            : Math.max(-0.2, (effectiveStrength - 0.42) * Math.max(2.4, potBB * 0.85) + (kind === 'suited' ? 0.14 : 0))
+          : gtoMix.fold >= 98
+            ? 0
+            : (effectiveStrength - 0.36) * Math.max(2.0, potBB * 0.75) + (kind === 'suited' ? 0.08 : 0)
       );
 
       let finalMix = gtoMix;
@@ -1007,15 +1216,12 @@ export function buildCanonical169Matrix(params: BuildMatrixParams): RangeMatrixC
         const shifted: RangeMatrixMix = { ...gtoMix };
 
         if (nodeLockShift.presetId === 'over_fold') {
-          // Expand aggressive bets/raises across medium & blocker-bluff regions
           const isBluffCandidate = effectiveStrength < 0.66 && (kind === 'suited' || row <= 2);
           const boost = isBluffCandidate ? 34 * scale : 16 * scale;
           shifted.raise += boost;
-          if (facingBet) {
+          if (facingBet || (street === 'preflop' && !preflopCanCheck)) {
             shifted.fold = Math.max(0, shifted.fold - boost * 0.75);
             shifted.call = Math.max(0, shifted.call - boost * 0.25);
-          } else if (street === 'preflop') {
-            shifted.fold = Math.max(0, shifted.fold - boost);
           } else {
             shifted.check = Math.max(0, shifted.check - boost);
           }
@@ -1023,7 +1229,6 @@ export function buildCanonical169Matrix(params: BuildMatrixParams): RangeMatrixC
             Math.max(0.04, (isBluffCandidate ? 0.42 : 0.22) * scale * Math.max(1, potBB * 0.18))
           );
         } else if (nodeLockShift.presetId === 'calling_station') {
-          // Cut pure bluffs, size up & increase frequency on medium-strong value
           if (effectiveStrength >= 0.56) {
             const valueBoost = 28 * scale;
             shifted.raise += valueBoost;
@@ -1033,13 +1238,12 @@ export function buildCanonical169Matrix(params: BuildMatrixParams): RangeMatrixC
           } else {
             const bluffCut = Math.min(shifted.raise, 32 * scale);
             shifted.raise = Math.max(0, shifted.raise - bluffCut);
-            if (facingBet) shifted.fold += bluffCut;
+            if (facingBet || (street === 'preflop' && !preflopCanCheck)) shifted.fold += bluffCut;
             else shifted.check += bluffCut;
             evGainBB = round2(0.24 * scale * Math.max(1, potBB * 0.16));
           }
         } else if (nodeLockShift.presetId === 'over_bluff') {
-          // Defend much wider (call down / bluff-catch), trap top value
-          if (facingBet) {
+          if (facingBet || (street === 'preflop' && !preflopCanCheck)) {
             const callBoost = effectiveStrength >= 0.42 ? 28 * scale : 10 * scale;
             shifted.call += callBoost;
             shifted.fold = Math.max(0, shifted.fold - callBoost);
@@ -1049,14 +1253,12 @@ export function buildCanonical169Matrix(params: BuildMatrixParams): RangeMatrixC
               shifted.call += trapShift;
             }
           } else {
-            // Induce bluffs by checking more medium-strong hands
             const checkInduce = effectiveStrength >= 0.55 ? 24 * scale : 10 * scale;
             shifted.check += checkInduce;
             shifted.raise = Math.max(0, shifted.raise - checkInduce);
           }
           evGainBB = round2(0.32 * scale * Math.max(1, potBB * 0.18));
         } else {
-          // passive_limper: linear isolation value raises, fewer passive calls
           if (effectiveStrength >= 0.52) {
             const isoBoost = 30 * scale;
             shifted.raise += isoBoost;
@@ -1233,37 +1435,65 @@ export function buildGtoSpotWorkbench(params: BuildGtoWorkbenchParams): GtoSpotW
   const geometry = computeRangeGeometry(report, decision);
   const blockers = analyzeHeroBlockers(report.heroHoleCards, report.communityCards, street);
 
+  const facingRaises =
+    decision.evidence.facingRaises !== undefined
+      ? decision.evidence.facingRaises
+      : street === 'preflop' && decision.evidence.toCall > bigBlind
+        ? 1
+        : 0;
+  const facingBetBB =
+    decision.evidence.facingBetBB ??
+    (street === 'preflop' ? round1(Math.max(1, (decision.evidence.toCall + bigBlind) / bigBlind)) : undefined);
+  const effectiveStackBB =
+    decision.evidence.effectiveStackBB ??
+    round1(Math.max(10, (decision.evidence.spr || 4) * potBB));
+  const isHeadsUp = Boolean(decision.evidence.isHeadsUp);
+
   const gtoMatrix = buildCanonical169Matrix({
     street,
     heroPosition: report.heroPosition,
     heroCanonicalHand: report.canonicalHand,
     facingBet,
+    facingRaises,
+    facingBetBB,
+    effectiveStackBB,
+    isHeadsUp,
     potBB,
     potOddsPct: decision.evidence.potOddsPct,
     rangeAdvantagePct: geometry.rangeAdvantagePct,
     visibleBoard,
   });
 
-  // Extract Hero cell mix (or fallback to preflopMix / synthesized mix)
+  // Extract Hero cell mix (now 100% consistent with preflopMix on preflop!)
   const heroCell = report.canonicalHand
     ? gtoMatrix.find((c) => c.hand === report.canonicalHand) ?? null
     : null;
 
-  const baseMix: RangeMatrixMix = decision.evidence.preflopMix && street === 'preflop'
-    ? normalizeMixTo100({
-        raise: decision.evidence.preflopMix.raise,
-        call: decision.evidence.preflopMix.call,
-        check: 0,
-        fold: decision.evidence.preflopMix.fold,
-      })
-    : heroCell
-      ? heroCell.mix
-      : normalizeMixTo100({
-          raise: recommendedAction === 'raise' ? 68 : 22,
-          call: facingBet ? (recommendedAction === 'call' ? 62 : 24) : 0,
-          check: !facingBet ? (recommendedAction === 'check' ? 64 : 32) : 0,
-          fold: facingBet ? (recommendedAction === 'fold' ? 72 : 14) : 0,
-        });
+  const baseMix: RangeMatrixMix =
+    decision.evidence.preflopMix && street === 'preflop'
+      ? normalizeMixTo100(
+          !facingBet
+            ? {
+                raise: decision.evidence.preflopMix.raise,
+                call: 0,
+                check: decision.evidence.preflopMix.call,
+                fold: decision.evidence.preflopMix.fold,
+              }
+            : {
+                raise: decision.evidence.preflopMix.raise,
+                call: decision.evidence.preflopMix.call,
+                check: 0,
+                fold: decision.evidence.preflopMix.fold,
+              }
+        )
+      : heroCell
+        ? heroCell.mix
+        : normalizeMixTo100({
+            raise: recommendedAction === 'raise' ? 68 : 22,
+            call: facingBet ? (recommendedAction === 'call' ? 62 : 24) : 0,
+            check: !facingBet ? (recommendedAction === 'check' ? 64 : 32) : 0,
+            fold: facingBet ? (recommendedAction === 'fold' ? 72 : 14) : 0,
+          });
 
   const evLossBB = estimateEvLossFromVerdict(
     decision.verdict,
@@ -1278,45 +1508,185 @@ export function buildGtoSpotWorkbench(params: BuildGtoWorkbenchParams): GtoSpotW
     : round2(potBB * 0.36);
   const heroActionEvBB = round2(bestActionEvBB - evLossBB);
 
-  // Build legal action options table
-  const legalKeys: GtoActionKey[] = facingBet
-    ? ['raise', 'call', 'fold']
-    : street === 'preflop'
-      ? ['raise', 'call', 'fold']
-      : ['raise', 'check'];
+  // Build legal action options with realistic multi-sizing postflop bet trees (33% / 50% / 66%-75% / 125% overbet)
+  const legalKeys: GtoActionKey[] =
+    street === 'preflop'
+      ? !facingBet
+        ? ['raise', 'check']
+        : ['raise', 'call', 'fold']
+      : facingBet
+        ? ['raise', 'call', 'fold']
+        : ['raise', 'check'];
 
-  const actionOptions: GtoActionOption[] = legalKeys.map((key) => {
-    const isRec = key === recommendedAction;
-    const isHero = key === actualAction;
-    const freq = baseMix[key];
-    const ev = isRec
-      ? bestActionEvBB
-      : isHero
-        ? heroActionEvBB
-        : round2(bestActionEvBB - Math.max(0.12, (100 - freq) * 0.008 * Math.max(1, potBB * 0.3)));
-    const sizePctPot =
-      key === 'raise' && street !== 'preflop'
-        ? Math.min(125, Math.max(33, Math.round(geometry.geometricSizing.betPotPct * 0.65)))
-        : undefined;
-    const label =
-      key === 'raise'
-        ? street === 'preflop'
-          ? '加注 / 3-Bet'
-          : facingBet
-            ? '加注施压'
-            : `下注 ${sizePctPot}% 池`
-        : ACTION_LABELS_ZH[key];
+  const textureInfo = describeBoardTexture(report.communityCards, street);
+  const actionOptions: GtoActionOption[] = [];
 
-    return {
-      key,
-      label,
-      sizePctPot,
-      gtoFreqPct: freq,
-      evBB: ev,
-      isRecommended: isRec,
-      isHeroAction: isHero,
-    };
-  });
+  if (street !== 'preflop' && !facingBet) {
+    // Postflop unchecked spot: split raise frequency across texture-appropriate GTO bet sizes
+    const spr = geometry.spr;
+    const betSizes: Array<{ pct: number; label: string; weight: number }> = (() => {
+      if (spr <= 1.2) {
+        const jamPct = Math.round(clamp(spr * 100, 33, 125));
+        return [{ pct: jamPct, label: `全下 ${jamPct}% 池`, weight: 1 }];
+      }
+      if (street === 'flop') {
+        if (textureInfo.highCardAdvantage >= 0.35 && textureInfo.wetness <= 0.42) {
+          // Dry high board: heavy 33% range c-bet + smaller 75% polarized branch
+          const smallW = (decision.evidence.estimatedEquityPct ?? 55) >= 75 ? 0.45 : 0.68;
+          return [
+            { pct: 33, label: '下注 33% 池', weight: smallW },
+            { pct: 75, label: '下注 75% 池', weight: 1 - smallW },
+          ];
+        }
+        if (textureInfo.wetness >= 0.52) {
+          return [
+            { pct: 50, label: '下注 50% 池', weight: 0.45 },
+            { pct: 75, label: '下注 75% 池', weight: 0.55 },
+          ];
+        }
+        return [
+          { pct: 33, label: '下注 33% 池', weight: 0.5 },
+          { pct: 66, label: '下注 66% 池', weight: 0.5 },
+        ];
+      }
+      if (street === 'turn') {
+        if (spr >= 2.5 && geometry.nutAdvantagePct >= 2) {
+          return [
+            { pct: 33, label: '下注 33% 池', weight: 0.25 },
+            { pct: 75, label: '下注 75% 池', weight: 0.5 },
+            { pct: 125, label: '超池 125% 池', weight: 0.25 },
+          ];
+        }
+        return [
+          { pct: 33, label: '下注 33% 池', weight: 0.35 },
+          { pct: 75, label: '下注 75% 池', weight: 0.65 },
+        ];
+      }
+      // River: block bet (33%) / polarized value-bluff (75%) / nut overbet (125%)
+      if (spr >= 1.5) {
+        const eq = decision.evidence.estimatedEquityPct ?? 50;
+        const smallW = eq >= 45 && eq < 72 ? 0.5 : 0.22;
+        const overW = eq >= 80 || eq <= 24 ? 0.33 : 0.18;
+        const medW = Math.max(0.2, 1 - smallW - overW);
+        return [
+          { pct: 33, label: '下注 33% 池', weight: smallW },
+          { pct: 75, label: '下注 75% 池', weight: medW },
+          { pct: 125, label: '超池 125% 池', weight: overW },
+        ];
+      }
+      return [
+        { pct: 33, label: '下注 33% 池', weight: 0.38 },
+        { pct: 75, label: '下注 75% 池', weight: 0.62 },
+      ];
+    })();
+
+    const totalRaise = baseMix.raise;
+    const rawFreqs = betSizes.map((b) => totalRaise * b.weight);
+    const floored = rawFreqs.map((v) => Math.floor(v));
+    let rem = totalRaise - floored.reduce((a, b) => a + b, 0);
+    const fracOrder = rawFreqs
+      .map((v, idx) => ({ idx, frac: v - floored[idx] }))
+      .sort((a, b) => b.frac - a.frac);
+    for (let i = 0; i < rem; i += 1) {
+      floored[fracOrder[i % fracOrder.length].idx] += 1;
+    }
+
+    // Pick closest sizing to Hero's actual betToPotPct if Hero bet
+    let heroSizeIdx = 0;
+    if (actualAction === 'raise') {
+      const heroPct = decision.evidence.betToPotPct ?? 66;
+      let bestDist = Infinity;
+      betSizes.forEach((b, idx) => {
+        const d = Math.abs(b.pct - heroPct);
+        if (d < bestDist) {
+          bestDist = d;
+          heroSizeIdx = idx;
+        }
+      });
+    }
+    const primaryRecSizeIdx = floored.reduce(
+      (bestIdx, f, idx) => (f > floored[bestIdx] ? idx : bestIdx),
+      0
+    );
+
+    betSizes.forEach((b, idx) => {
+      const freq = floored[idx];
+      const isRec = recommendedAction === 'raise' && idx === primaryRecSizeIdx;
+      const isHero = actualAction === 'raise' && idx === heroSizeIdx;
+      const ev = isRec
+        ? bestActionEvBB
+        : isHero
+          ? heroActionEvBB
+          : round2(bestActionEvBB - Math.max(0.05, (totalRaise - freq) * 0.004 * Math.max(1, potBB * 0.25)));
+      actionOptions.push({
+        id: `raise-${b.pct}`,
+        key: 'raise',
+        label: b.label,
+        sizePctPot: b.pct,
+        gtoFreqPct: freq,
+        evBB: ev,
+        isRecommended: isRec,
+        isHeroAction: isHero,
+      });
+    });
+
+    const checkFreq = baseMix.check;
+    const isRecCheck = recommendedAction === 'check';
+    const isHeroCheck = actualAction === 'check';
+    actionOptions.push({
+      id: 'check',
+      key: 'check',
+      label: ACTION_LABELS_ZH.check,
+      gtoFreqPct: checkFreq,
+      evBB: isRecCheck
+        ? bestActionEvBB
+        : isHeroCheck
+          ? heroActionEvBB
+          : round2(bestActionEvBB - Math.max(0.08, (100 - checkFreq) * 0.007 * Math.max(1, potBB * 0.28))),
+      isRecommended: isRecCheck,
+      isHeroAction: isHeroCheck,
+    });
+  } else {
+    for (const key of legalKeys) {
+      const isRec = key === recommendedAction;
+      const isHero = key === actualAction;
+      const freq = baseMix[key];
+      const ev = isRec
+        ? bestActionEvBB
+        : isHero
+          ? heroActionEvBB
+          : key === 'fold'
+            ? 0
+            : round2(bestActionEvBB - Math.max(0.12, (100 - freq) * 0.008 * Math.max(1, potBB * 0.3)));
+      const raiseSizePct =
+        key === 'raise' && street !== 'preflop'
+          ? textureInfo.wetness >= 0.5
+            ? 75
+            : 66
+          : undefined;
+      const label =
+        key === 'raise'
+          ? street === 'preflop'
+            ? facingRaises === 0
+              ? '标准开池加注'
+              : facingRaises === 1
+                ? '3-Bet 反加'
+                : '4-Bet / 全下'
+            : `加注施压 (~${raiseSizePct}% 池)`
+          : ACTION_LABELS_ZH[key];
+
+      actionOptions.push({
+        id: key,
+        key,
+        label,
+        sizePctPot: raiseSizePct,
+        gtoFreqPct: freq,
+        evBB: ev,
+        isRecommended: isRec,
+        isHeroAction: isHero,
+      });
+    }
+  }
 
   // Build Bayesian Node-Lock Exploit Comparison
   const inferred = inferRecommendedNodeLockPreset(sessionProfileContext);
@@ -1346,6 +1716,10 @@ export function buildGtoSpotWorkbench(params: BuildGtoWorkbenchParams): GtoSpotW
     heroPosition: report.heroPosition,
     heroCanonicalHand: report.canonicalHand,
     facingBet,
+    facingRaises,
+    facingBetBB,
+    effectiveStackBB,
+    isHeadsUp,
     potBB,
     potOddsPct: decision.evidence.potOddsPct,
     rangeAdvantagePct: geometry.rangeAdvantagePct,
@@ -1562,6 +1936,14 @@ export function buildSpotAnalysisRequestPayload(
     bigBlind: report.bigBlind || 20,
     heroActualAction: normalizeActionKey(decision.actualActionType || decision.actualActionLabel),
     heroActualLabel: decision.actualActionLabel,
+    heroBetChips:
+      decision.evidence.betToPotPct != null
+        ? Math.round((potBefore * decision.evidence.betToPotPct) / 100)
+        : undefined,
+    facingRaises: decision.evidence.facingRaises,
+    facingBetBB: decision.evidence.facingBetBB,
+    isHeadsUp: decision.evidence.isHeadsUp,
+    heroIsPfa: decision.evidence.heroIsPfa,
     allowAsyncSolver: true,
   };
 }

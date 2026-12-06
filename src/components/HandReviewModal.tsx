@@ -85,7 +85,7 @@ export function HandReviewModal({
   const [baseSummary, setBaseSummary] = useState<SessionReviewSummary | null>(null);
   const [reportsByHand, setReportsByHand] = useState<Record<number, HandReviewReport>>({});
   const [selectedHandNumber, setSelectedHandNumber] = useState<number | null>(initialHandNumber);
-  const [handListMode, setHandListMode] = useState<HandListMode>('key');
+  const [handListMode, setHandListMode] = useState<HandListMode>('all');
   const [streetFilter, setStreetFilter] = useState<StreetFilter>('all');
   const [detailTab, setDetailTab] = useState<DetailViewTab>('streets');
   const [selectedDecisionStep, setSelectedDecisionStep] = useState<number | null>(null);
@@ -99,7 +99,7 @@ export function HandReviewModal({
     let cancelled = false;
     setLoading(true);
     setError(null);
-    setHandListMode('key');
+    setHandListMode('all');
     setStreetFilter('all');
     setDetailTab('streets');
     setSelectedDecisionStep(null);
@@ -381,29 +381,21 @@ export function HandReviewModal({
                 </div>
               </section>
 
-              {/* Section 3: Curated Key Turning-Point Hands + All Hands Ledger */}
-              <section aria-label="关键手牌筛选与切换" className="space-y-3">
+              {/* Section 3: All Hands (Newest Pinned First) + Curated Key Turning-Point Hands */}
+              <section aria-label="手牌列表与关键转折切换" className="space-y-3">
                 <div className="flex flex-wrap items-end justify-between gap-3 border-b border-white/[0.08]">
                   <div className="pb-2">
-                    <h3 className="text-xs font-semibold text-[#EAE6DC]">关键转折手牌</h3>
+                    <h3 className="text-xs font-semibold text-[#EAE6DC]">
+                      {handListMode === 'all' ? '全部手牌（最新置顶）' : '精选关键手牌'}
+                    </h3>
                     <p className="mt-0.5 text-[11px] text-[#7E8883]">
-                      优先置顶已标记手牌，并自动筛选失误节点、最大底池与核心盈亏局
+                      {handListMode === 'all'
+                        ? '按最新局号倒序置顶展示，方便对战与陪练中即时查看当下手牌及对手位置'
+                        : '优先置顶已标记手牌，并自动筛选失误节点、最大底池与核心盈亏局'}
                     </p>
                   </div>
 
                   <div className="flex items-center gap-4 text-xs shrink-0">
-                    <button
-                      type="button"
-                      data-testid="review-mode-key-hands"
-                      onClick={() => setHandListMode('key')}
-                      className={`pb-2 border-b-2 -mb-px transition-colors cursor-pointer whitespace-nowrap ${
-                        handListMode === 'key'
-                          ? 'border-[#D4A853] font-semibold text-[#E8CF96]'
-                          : 'border-transparent text-[#8B9590] hover:text-white'
-                      }`}
-                    >
-                      精选关键手牌 ({summary.keyHands.length})
-                    </button>
                     <button
                       type="button"
                       data-testid="review-mode-all-hands"
@@ -415,6 +407,18 @@ export function HandReviewModal({
                       }`}
                     >
                       全部手牌 ({summary.allHands.length})
+                    </button>
+                    <button
+                      type="button"
+                      data-testid="review-mode-key-hands"
+                      onClick={() => setHandListMode('key')}
+                      className={`pb-2 border-b-2 -mb-px transition-colors cursor-pointer whitespace-nowrap ${
+                        handListMode === 'key'
+                          ? 'border-[#D4A853] font-semibold text-[#E8CF96]'
+                          : 'border-transparent text-[#8B9590] hover:text-white'
+                      }`}
+                    >
+                      精选关键手牌 ({summary.keyHands.length})
                     </button>
                   </div>
                 </div>
@@ -445,7 +449,7 @@ export function HandReviewModal({
                         }`}
                       >
                         <div className="min-w-0 flex-1 space-y-0.5">
-                          <div className="flex items-center gap-2 text-xs">
+                          <div className="flex flex-wrap items-center gap-1.5 text-xs">
                             <span
                               className={`font-mono-num font-semibold ${
                                 isSelected ? 'text-[#E8CF96]' : 'text-[#F3F1EC]'
@@ -453,9 +457,14 @@ export function HandReviewModal({
                             >
                               第 {item.handNumber} 局
                             </span>
-                            <span className="font-mono-num text-[11px] text-[#7E8883]">
+                            <span className="font-mono-num text-[11px] text-[#C6D0CB]">
                               {item.heroPosition}
                             </span>
+                            {item.opponentPositions && (
+                              <span className="font-mono-num text-[10px] text-[#7E8883]">
+                                {item.opponentPositions}
+                              </span>
+                            )}
                             {item.canonicalHand && (
                               <span className="font-mono-num text-[11px] font-medium text-[#D4A853]">
                                 {item.canonicalHand}
@@ -578,11 +587,42 @@ export function HandReviewModal({
                       </div>
                     </div>
 
+                    {report.participants && report.participants.length > 0 && (
+                      <div className="flex flex-wrap items-center gap-x-3 gap-y-1.5 border-t border-white/[0.06] pt-3 text-[11px]">
+                        <span className="font-medium text-[#7E8883]">席位分布</span>
+                        {report.participants.map((p) => (
+                          <span
+                            key={`part-${p.id}`}
+                            className={`inline-flex items-center gap-1 font-mono-num ${
+                              p.isHero
+                                ? 'font-semibold text-[#E8CF96]'
+                                : p.folded
+                                  ? 'text-[#6E7873]'
+                                  : 'text-[#C6D0CB]'
+                            }`}
+                          >
+                            <span className="rounded bg-white/[0.06] px-1.5 py-0.5 text-[10px] font-semibold text-[#D4A853]">
+                              {p.position}
+                            </span>
+                            <span>
+                              {p.name}
+                              {p.isHero ? '（你）' : ''}
+                            </span>
+                          </span>
+                        ))}
+                      </div>
+                    )}
+
                     {report.showdownOpponents.length > 0 && (
                       <div className="flex flex-wrap items-center gap-x-6 gap-y-2.5 border-t border-white/[0.08] pt-3.5">
                         <span className="text-[11px] font-medium text-[#7E8883]">摊牌亮牌</span>
                         {report.showdownOpponents.map((opp) => (
                           <div key={opp.id} className="flex items-center gap-2 text-xs">
+                            {opp.position && (
+                              <span className="rounded bg-white/[0.07] px-1.5 py-0.5 font-mono-num text-[10px] font-semibold text-[#D4A853]">
+                                {opp.position}
+                              </span>
+                            )}
                             <span className="font-medium text-[#F3F1EC]">{opp.name}</span>
                             <div className="flex items-center gap-1">
                               {opp.holeCards.map((c, idx) => (
@@ -717,10 +757,15 @@ export function HandReviewModal({
                                         : 'text-[#9AA5A0]'
                                     }`}
                                   >
-                                    <div className="flex items-center gap-2.5 min-w-0">
+                                    <div className="flex items-center gap-2 min-w-0">
                                       <span className="font-mono-num text-[11px] text-[#6F7873] w-5 shrink-0">
                                         #{ev.step}
                                       </span>
+                                      {ev.actorPosition && (
+                                        <span className="rounded bg-white/[0.06] px-1.5 py-0.5 font-mono-num text-[10px] font-semibold text-[#C9A86A] shrink-0">
+                                          {ev.actorPosition}
+                                        </span>
+                                      )}
                                       <span
                                         className={`truncate ${
                                           ev.isHero ? 'font-semibold text-[#E8CF96]' : 'text-[#D2DCD7]'
@@ -830,6 +875,14 @@ export function HandReviewModal({
                                             估算胜率{' '}
                                             <strong className="font-medium text-[#E8CF96]">
                                               {dec.evidence.estimatedEquityPct}%
+                                            </strong>
+                                          </span>
+                                        )}
+                                        {dec.evidence.drawLabel && (
+                                          <span>
+                                            听牌{' '}
+                                            <strong className="font-medium text-[#8CC9AA]">
+                                              {dec.evidence.drawLabel}
                                             </strong>
                                           </span>
                                         )}

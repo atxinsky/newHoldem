@@ -46,7 +46,7 @@ export function RangeStrategyMatrix({
     return cells[0] ?? null;
   }, [hoveredHand, pinnedHand, heroCanonicalHand, cellMap, cells]);
 
-  // Aggregate macro range frequencies weighted by combos
+  // Aggregate macro range frequencies weighted by surviving in-range combos
   const macroSummary = useMemo(() => {
     let totalCombos = 0;
     let raiseW = 0;
@@ -55,12 +55,23 @@ export function RangeStrategyMatrix({
     let foldW = 0;
 
     for (const c of cells) {
-      const w = Math.max(0.1, c.combos);
+      const w = Math.max(0, c.combos);
+      if (w <= 0) continue;
       totalCombos += w;
       raiseW += w * c.mix.raise;
       callW += w * c.mix.call;
       checkW += w * c.mix.check;
       foldW += w * c.mix.fold;
+    }
+
+    if (totalCombos <= 0) {
+      for (const c of cells) {
+        totalCombos += 1;
+        raiseW += c.mix.raise;
+        callW += c.mix.call;
+        checkW += c.mix.check;
+        foldW += c.mix.fold;
+      }
     }
 
     const denom = Math.max(1, totalCombos);
