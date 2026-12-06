@@ -228,7 +228,12 @@ function getClientIp(req: express.Request): string {
 }
 
 function resolveDistDir(): string {
-  if (fs.existsSync(path.resolve(__dirname, "index.html"))) {
+  // Only treat __dirname as the built dist directory when running from a compiled
+  // bundle alongside Vite's built assets/ folder (not the repo root's source index.html).
+  if (
+    fs.existsSync(path.resolve(__dirname, "index.html")) &&
+    fs.existsSync(path.resolve(__dirname, "assets"))
+  ) {
     return __dirname;
   }
   return path.resolve(process.cwd(), "dist");
