@@ -533,3 +533,206 @@ test('exploitative bot adapts sizing & bluffing vs calling_station and hero-call
   );
 });
 
+test('6-max AK and premium cash-club opens size >= 3.5BB (>= 4BB UTG) and iso-raises scale with limpers', () => {
+  const table = createTableState('BOT_AK_OPEN', 10, 20, 4000);
+  for (let i = 0; i < 6; i++) {
+    addPlayerToTable(table, { id: `bot_${i}`, name: `Bot${i}`, chips: 4000, isBot: true });
+  }
+  startNewHand(table, () => 0.4, 1000);
+
+  const utgId = table.currentTurnPlayerId!;
+  const utg = table.players.find((p) => p.id === utgId)!;
+  utg.holeCards = [
+    { suit: 'spades', rank: 14 },
+    { suit: 'hearts', rank: 13 },
+  ];
+  const akOpen = chooseBotAction(table, utgId, () => 0.5);
+  assert.equal(akOpen.type, 'raise');
+  assert.ok(
+    (akOpen.amount ?? 0) >= 80,
+    `Expected 6-max UTG AKo open >= 4BB (80), got ${akOpen.amount}`
+  );
+
+  // Verify range-uniform sizing (no sizing tell between AKo and 77 from same UTG seat)
+  utg.holeCards = [
+    { suit: 'clubs', rank: 7 },
+    { suit: 'diamonds', rank: 7 },
+  ];
+  const pairOpen = chooseBotAction(table, utgId, () => 0.5);
+  assert.equal(pairOpen.type, 'raise');
+  assert.equal(
+    pairOpen.amount,
+    akOpen.amount,
+    `UTG open size should be range-uniform (AKo=${akOpen.amount}, 77=${pairOpen.amount}) without sizing tell`
+  );
+  utg.holeCards = [
+    { suit: 'spades', rank: 14 },
+    { suit: 'hearts', rank: 13 },
+  ];
+
+  // Two limpers before HJ acts with AQs -> iso-raise should be >= 6.5BB (130)
+  applyPlayerAction(table, utgId, { type: 'call' }, 1050);
+  const hjId = table.currentTurnPlayerId!;
+  applyPlayerAction(table, hjId, { type: 'call' }, 1100);
+  const coId = table.currentTurnPlayerId!;
+  const co = table.players.find((p) => p.id === coId)!;
+  co.holeCards = [
+    { suit: 'spades', rank: 14 },
+    { suit: 'spades', rank: 12 },
+  ];
+  const isoAct = chooseBotAction(table, coId, () => 0.2);
+  assert.equal(isoAct.type, 'raise');
+  assert.ok(
+    (isoAct.amount ?? 0) >= 130,
+    `Expected iso-raise vs 2 limpers >= 6.5BB (130), got ${isoAct.amount}`
+  );
+});
+
+test('bot executes proper multiway preflop squeeze instead of passive flatting behind open + callers', () => {
+  const table = createTableState('BOT_SQUEEZE', 10, 20, 4000);
+  for (let i = 0; i < 6; i++) {
+    addPlayerToTable(table, { id: `p${i}`, name: `Player${i}`, chips: 4000, isBot: i === 4 || i === 5 });
+  }
+  startNewHand(table, () => 0.4, 1000);
+
+  // Seat 3 (UTG) opens 3BB (60), Seat 4 (HJ) calls 60, Seat 5 (CO) calls 60 -> Seat 0 (BTN) / Seat 1 (SB)
+  applyPlayerAction(table, table.currentTurnPlayerId!, { type: 'raise', amount: 60 }, 1050);
+  applyPlayerAction(table, table.currentTurnPlayerId!, { type: 'call' }, 1100);
+  applyPlayerAction(table, table.currentTurnPlayerId!, { type: 'call' }, 1150);
+
+  // Seat 0 (BTN) holding JJ facing UTG open + 2 callers -> should squeeze!
+  const btnId = table.currentTurnPlayerId!;
+  const btn = table.players.find((p) => p.id === btnId)!;
+  btn.holeCards = [
+    { suit: 'spades', rank: 11 },
+    { suit: 'hearts', rank: 11 },
+  ];
+  const btnSqueeze = chooseBotAction(table, btnId, () => 0.5);
+  assert.equal(btnSqueeze.type, 'raise', `Expected BTN JJ to squeeze vs open+2 callers, got ${btnSqueeze.type}`);
+  assert.ok(
+    (btnSqueeze.amount ?? 0) >= 340,
+    `Expected BTN squeeze vs 3BB open + 2 callers >= 17BB (340), got ${btnSqueeze.amount}`
+  );
+
+  // Also test OOP SB holding AKo facing open + 1 caller -> squeeze >= 14BB (280)
+  const sbTable = createTableState('BOT_SQUEEZE_OOP', 10, 20, 4000);
+  for (let i = 0; i < 6; i++) {
+    addPlayerToTable(sbTable, { id: `q${i}`, name: `Q${i}`, chips: 4000, isBot: i === 1 });
+  }
+  startNewHand(sbTable, () => 0.4, 2000);
+  applyPlayerAction(sbTable, sbTable.currentTurnPlayerId!, { type: 'raise', amount: 60 }, 2050);
+  applyPlayerAction(sbTable, sbTable.currentTurnPlayerId!, { type: 'call' }, 2100);
+  applyPlayerAction(sbTable, sbTable.currentTurnPlayerId!, { type: 'fold' }, 2150);
+  applyPlayerAction(sbTable, sbTable.currentTurnPlayerId!, { type: 'fold' }, 2200);
+
+  const sbId = sbTable.currentTurnPlayerId!;
+  const sb = sbTable.players.find((p) => p.id === sbId)!;
+  sb.holeCards = [
+    { suit: 'clubs', rank: 14 },
+    { suit: 'diamonds', rank: 13 },
+  ];
+  const sbSqueeze = chooseBotAction(sbTable, sbId, () => 0.5);
+  assert.equal(sbSqueeze.type, 'raise');
+  assert.ok(
+    (sbSqueeze.amount ?? 0) >= 280,
+    `Expected OOP SB AKo squeeze vs 3BB open + 1 caller >= 14BB (280), got ${sbSqueeze.amount}`
+  );
+});
+
+test('Squid Game bubble AI widens stealing/open aggression when sitting on 0 squids', () => {
+  const makeSpot = (squidEnabled: boolean) => {
+    const t = createTableState('SQUID_AI', 10, 20, 3000, 30, true, {
+      enabled: squidEnabled,
+      mode: 'progressive',
+      bountyPerSquid: 100,
+    });
+    for (let i = 0; i < 4; i++) {
+      addPlayerToTable(t, { id: `p${i}`, name: `Bot${i}`, chips: 3000, isBot: true });
+    }
+    startNewHand(t, () => 0.4, 1000);
+    if (squidEnabled) {
+      t.squidGame.playerSquids = { p0: 2, p1: 1, p2: 0, p3: 0 };
+      t.squidGame.remainingSquids = 2;
+    }
+    const actorId = t.currentTurnPlayerId!; // p3 (UTG) with 0 squids on bubble
+    const actor = t.players.find((p) => p.id === actorId)!;
+    actor.holeCards = [
+      { suit: 'hearts', rank: 10 },
+      { suit: 'spades', rank: 7 },
+    ];
+    return chooseBotAction(t, actorId, () => 0.35);
+  };
+
+  const normalAct = makeSpot(false);
+  const bubbleAct = makeSpot(true);
+  assert.equal(normalAct.type, 'fold', 'T7o UTG should fold in normal cash game at r=0.35');
+  assert.equal(bubbleAct.type, 'raise', '0-squid player on 2-zero bubble should attack with wider open');
+});
+
+test('short-stack all-in caller scales squeeze cleanly and 200 random legal game states never produce illegal actions (T-14)', async () => {
+  const { getAvailableActions } = await import('../src/shared/pokerEngine');
+
+  // Short-stack all-in caller behind 3BB open (40 chips all-in behind 60 open)
+  const sqTable = createTableState('SHORT_SQZ', 10, 20, 4000);
+  addPlayerToTable(sqTable, { id: 'p0', name: 'BTN', chips: 4000, isBot: true });
+  addPlayerToTable(sqTable, { id: 'p1', name: 'SB', chips: 4000, isBot: true });
+  addPlayerToTable(sqTable, { id: 'p2', name: 'BB', chips: 4000, isBot: true });
+  addPlayerToTable(sqTable, { id: 'p3', name: 'UTG', chips: 4000, isBot: false });
+  addPlayerToTable(sqTable, { id: 'p4', name: 'HJ', chips: 40, isBot: false }); // short stack
+  addPlayerToTable(sqTable, { id: 'p5', name: 'CO', chips: 4000, isBot: true });
+
+  startNewHand(sqTable, () => 0.4, 1000);
+  applyPlayerAction(sqTable, 'p3', { type: 'raise', amount: 60 }, 1050);
+  const shortCall = applyPlayerAction(sqTable, 'p4', { type: 'call' }, 1100); // short all-in 40
+  assert.equal(shortCall.ok, true);
+  assert.equal(sqTable.currentTurnPlayerId, 'p5');
+  const co = sqTable.players.find((p) => p.id === 'p5')!;
+  co.holeCards = [
+    { suit: 'spades', rank: 14 },
+    { suit: 'hearts', rank: 13 },
+  ];
+  const act = chooseBotAction(sqTable, 'p5', () => 0.5);
+  assert.equal(act.type, 'raise');
+  const avail = getAvailableActions(sqTable, 'p5')!;
+  assert.ok(
+    (act.amount ?? 0) >= avail.minRaiseTo && (act.amount ?? 0) <= avail.maxRaiseTo,
+    `Squeeze amount ${act.amount} must stay in legal range [${avail.minRaiseTo}, ${avail.maxRaiseTo}]`
+  );
+
+  // 200-trial randomized legality & squeeze distribution check
+  let seed = 0x99887766;
+  const rand = () => {
+    seed = (Math.imul(seed, 1664525) + 1013904223) >>> 0;
+    return seed / 4294967296;
+  };
+  for (let trial = 0; trial < 200; trial++) {
+    const nPlayers = 3 + Math.floor(rand() * 6);
+    const t = createTableState(`BOT_FUZZ_${trial}`, 10, 20, 3000, 30, true, {
+      enabled: trial % 2 === 0,
+      mode: 'progressive',
+      bountyPerSquid: 80,
+    });
+    for (let i = 0; i < nPlayers; i++) {
+      addPlayerToTable(t, {
+        id: `b${i}`,
+        name: `Bot${i}`,
+        chips: 200 + Math.floor(rand() * 4000),
+        isBot: true,
+      });
+    }
+    startNewHand(t, rand, 10_000 + trial * 100);
+    let steps = 0;
+    while (t.phase !== 'showdown' && t.currentTurnPlayerId && steps < 12) {
+      const actorId = t.currentTurnPlayerId;
+      const decision = chooseBotAction(t, actorId, rand);
+      const res = applyPlayerAction(t, actorId, decision, 10_000 + trial * 100 + steps);
+      assert.equal(
+        res.ok,
+        true,
+        `Trial ${trial} step ${steps}: bot action ${JSON.stringify(decision)} illegal: ${res.error}`
+      );
+      steps += 1;
+    }
+  }
+});
+

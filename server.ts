@@ -49,6 +49,7 @@ import {
   startNewHand,
   updateTableBlindSettings,
 } from "./src/shared/pokerEngine";
+import { updateTableSquidConfig } from "./src/shared/squidGame";
 import { evaluateBestHand } from "./src/shared/handEvaluator";
 import { sanitizeAvatar } from "./src/shared/avatarUtils";
 import {
@@ -87,6 +88,7 @@ import type {
   PlayerNudgeEvent,
   RoomSummary,
   ServerWsMessage,
+  SquidGameConfig,
   TableState,
 } from "./src/shared/types";
 
@@ -309,6 +311,11 @@ function ensureDefaultClubRoom(): RoomContext {
       handRecordedForHandNumber: 0,
       opponentProfiler: new SessionOpponentProfiler(),
     };
+    const savedSettlements = sharedDb.getRoomSquidSettlements("CLUB01", 20);
+    if (savedSettlements.length > 0) {
+      ctx.state.squidGame.settlementHistory = savedSettlements;
+      ctx.state.squidGame.lastSettlement = savedSettlements[0];
+    }
     rooms.set("CLUB01", ctx);
   }
   return ctx;
@@ -324,6 +331,7 @@ function createCustomRoom(params: {
   startingChips?: number;
   turnTimeoutSec?: number;
   allowRebuy?: boolean;
+  squidConfig?: Partial<SquidGameConfig>;
   creatorId?: string | null;
   creatorSecret?: string | null;
 }): { ok: true; ctx: RoomContext } | { ok: false; error: string } {
@@ -392,6 +400,7 @@ function createCustomRoom(params: {
         ? params.turnTimeoutSec
         : undefined,
       params.allowRebuy !== false,
+      params.squidConfig,
     ),
     chatHistory: [],
     seatSecrets: new Map(),
@@ -509,6 +518,7 @@ function sendJson(ws: WebSocket, payload: ServerWsMessage): void {
 }
 
 function toRoomSummary(ctx: RoomContext): RoomSummary {
+  const sq = ctx.state.squidGame.config;
   return {
     roomId: ctx.state.roomId,
     tableName: ctx.tableName,
@@ -520,7 +530,72 @@ function toRoomSummary(ctx: RoomContext): RoomSummary {
     turnTimeoutSec: ctx.state.turnTimeoutSec,
     allowRebuy: ctx.state.allowRebuy,
     createdAt: ctx.createdAt,
+    squidEnabled: sq.enabled,
+    squidMode: sq.mode,
+    squidBounty: sq.bountyPerSquid,
+    squidMultiplierRule: sq.multiplierRule,
   };
+}
+
+function addSingleBotToRoom(ctx: RoomContext): { ok: boolean; error?: string } {
+  const usedNames = new Set(ctx.state.players.map((p) => p.name));
+  const nextName =
+    BOT_NAMES.find((n) => !usedNames.has(n)) ??
+    `陪练 Bot ${ctx.state.players.length + 1}`;
+  const botId = `bot_${Date.now()}_${crypto.randomInt(100, 1000)}`;
+  const botAvatarPool = ["spade", "owl", "fox", "lion", "crown", "phoenix"];
+  const fallbackAvatar =
+    botAvatarPool[ctx.state.players.length % botAvatarPool.length];
+  const botPreset = getBotClubPreset(nextName);
+  const lbBotProfile = leaderboard.getPlayerProfile(nextName);
+  const botInit = botPreset ? buildBotInitialStats(botPreset) : null;
+  const botAchievements = sanitizeAchievementIds([
+    ...(lbBotProfile.achievements ?? []),
+    ...(botInit?.achievements ?? []),
+  ]);
+  const botDates: AchievementDatesMap = {
+    ...(botInit?.achievementDates ?? {}),
+    ...(lbBotProfile.achievementDates ?? {}),
+  };
+  const botAvatar =
+    (lbBotProfile.avatar &&
+    sanitizeAvatar(lbBotProfile.avatar) !== "default"
+      ? sanitizeAvatar(lbBotProfile.avatar)
+      : botPreset?.avatar) ?? fallbackAvatar;
+  const botLevel = computePlayerLevel({
+    achievements: botAchievements,
+    handsPlayed: Math.max(
+      lbBotProfile.handsPlayed,
+      botPreset?.handsPlayed ?? 0,
+    ),
+    handsWon: Math.max(lbBotProfile.handsWon, botPreset?.handsWon ?? 0),
+    points:
+      lbBotProfile.handsPlayed > 0
+        ? lbBotProfile.points
+        : (botPreset?.points ?? 1000),
+    explicitLevel: Math.max(lbBotProfile.level, botInit?.level ?? 1),
+  }).level;
+  const botWinStreak = Math.max(
+    lbBotProfile.currentWinStreak,
+    botPreset?.currentWinStreak ?? 0,
+  );
+  if (botInit) {
+    ctx.botStats.set(botId, {
+      stats: botInit.stats,
+      achievements: botAchievements,
+      achievementDates: botDates,
+    });
+  }
+  return addPlayerToTable(ctx.state, {
+    id: botId,
+    name: nextName,
+    avatar: botAvatar,
+    achievements: botAchievements,
+    achievementDates: botDates,
+    winStreak: botWinStreak,
+    level: botLevel,
+    isBot: true,
+  });
 }
 
 function getRoomSummaries(): RoomSummary[] {
@@ -1234,6 +1309,24 @@ function rememberDepartedPlayerChips(ctx: RoomContext, playerId: string): void {
   }
 }
 
+function removePlayerAndPersistSquidLeave(
+  ctx: RoomContext,
+  playerId: string,
+): void {
+  const beforeLen = ctx.state.squidGame.settlementHistory.length;
+  const beforeTopTs = ctx.state.squidGame.settlementHistory[0]?.timestamp ?? 0;
+  removePlayerFromTable(ctx.state, playerId);
+  const newest = ctx.state.squidGame.settlementHistory[0];
+  if (
+    newest &&
+    newest.triggerReason === "player_leave" &&
+    (ctx.state.squidGame.settlementHistory.length > beforeLen ||
+      newest.timestamp !== beforeTopTs)
+  ) {
+    sharedDb.recordSquidSettlement(ctx.state.roomId, newest);
+  }
+}
+
 function cleanupPlayerFromCurrentRoom(
   session: ClientSession,
   immediate: boolean,
@@ -1252,7 +1345,7 @@ function cleanupPlayerFromCurrentRoom(
   if (immediate) {
     recordMidHandDeparture(ctx, playerId);
     rememberDepartedPlayerChips(ctx, playerId);
-    removePlayerFromTable(ctx.state, playerId);
+    removePlayerAndPersistSquidLeave(ctx, playerId);
     ctx.seatSecrets.delete(playerId);
     ctx.playerUids.delete(playerId);
     ctx.consecutiveTimeouts.delete(playerId);
@@ -1283,7 +1376,7 @@ function cleanupPlayerFromCurrentRoom(
       if (stillDisconnected) {
         recordMidHandDeparture(ctx, playerId);
         rememberDepartedPlayerChips(ctx, playerId);
-        removePlayerFromTable(ctx.state, playerId);
+        removePlayerAndPersistSquidLeave(ctx, playerId);
         ctx.seatSecrets.delete(playerId);
         ctx.playerUids.delete(playerId);
         ctx.consecutiveTimeouts.delete(playerId);
@@ -1705,6 +1798,7 @@ async function startServer() {
       startingChips,
       turnTimeoutSec,
       allowRebuy,
+      squidConfig,
     } = req.body ?? {};
     const created = createCustomRoom({
       tableName,
@@ -1715,6 +1809,10 @@ async function startServer() {
       turnTimeoutSec:
         typeof turnTimeoutSec === "number" ? turnTimeoutSec : undefined,
       allowRebuy: typeof allowRebuy === "boolean" ? allowRebuy : undefined,
+      squidConfig:
+        squidConfig && typeof squidConfig === "object"
+          ? (squidConfig as Partial<SquidGameConfig>)
+          : undefined,
       creatorId,
       creatorSecret,
     });
@@ -1988,6 +2086,10 @@ async function startServer() {
                 : undefined,
             allowRebuy:
               typeof msg.allowRebuy === "boolean" ? msg.allowRebuy : undefined,
+            squidConfig:
+              msg.squidConfig && typeof msg.squidConfig === "object"
+                ? msg.squidConfig
+                : undefined,
             creatorId: session.playerId,
           });
           if (!created.ok) {
@@ -2574,71 +2676,7 @@ async function startServer() {
             sendJson(ws, { type: "error", message: "仅房主可添加陪练" });
             return;
           }
-          const usedNames = new Set(ctx.state.players.map((p) => p.name));
-          const nextName =
-            BOT_NAMES.find((n) => !usedNames.has(n)) ??
-            `陪练 Bot ${ctx.state.players.length + 1}`;
-          const botId = `bot_${Date.now()}_${crypto.randomInt(100, 1000)}`;
-          const botAvatarPool = [
-            "spade",
-            "owl",
-            "fox",
-            "lion",
-            "crown",
-            "phoenix",
-          ];
-          const fallbackAvatar =
-            botAvatarPool[ctx.state.players.length % botAvatarPool.length];
-          const botPreset = getBotClubPreset(nextName);
-          const lbBotProfile = leaderboard.getPlayerProfile(nextName);
-          const botInit = botPreset ? buildBotInitialStats(botPreset) : null;
-          const botAchievements = sanitizeAchievementIds([
-            ...(lbBotProfile.achievements ?? []),
-            ...(botInit?.achievements ?? []),
-          ]);
-          const botDates: AchievementDatesMap = {
-            ...(botInit?.achievementDates ?? {}),
-            ...(lbBotProfile.achievementDates ?? {}),
-          };
-          const botAvatar =
-            (lbBotProfile.avatar &&
-            sanitizeAvatar(lbBotProfile.avatar) !== "default"
-              ? sanitizeAvatar(lbBotProfile.avatar)
-              : botPreset?.avatar) ?? fallbackAvatar;
-          const botLevel = computePlayerLevel({
-            achievements: botAchievements,
-            handsPlayed: Math.max(
-              lbBotProfile.handsPlayed,
-              botPreset?.handsPlayed ?? 0,
-            ),
-            handsWon: Math.max(lbBotProfile.handsWon, botPreset?.handsWon ?? 0),
-            points:
-              lbBotProfile.handsPlayed > 0
-                ? lbBotProfile.points
-                : (botPreset?.points ?? 1000),
-            explicitLevel: Math.max(lbBotProfile.level, botInit?.level ?? 1),
-          }).level;
-          const botWinStreak = Math.max(
-            lbBotProfile.currentWinStreak,
-            botPreset?.currentWinStreak ?? 0,
-          );
-          if (botInit) {
-            ctx.botStats.set(botId, {
-              stats: botInit.stats,
-              achievements: botAchievements,
-              achievementDates: botDates,
-            });
-          }
-          const added = addPlayerToTable(ctx.state, {
-            id: botId,
-            name: nextName,
-            avatar: botAvatar,
-            achievements: botAchievements,
-            achievementDates: botDates,
-            winStreak: botWinStreak,
-            level: botLevel,
-            isBot: true,
-          });
+          const added = addSingleBotToRoom(ctx);
           if (!added.ok) {
             sendJson(ws, {
               type: "error",
@@ -2648,6 +2686,38 @@ async function startServer() {
           }
           broadcastRoomState(ctx);
           broadcastRoomsList();
+          return;
+        }
+
+        if (msg.type === "fill_bots") {
+          if (!isRoomHost) {
+            sendJson(ws, { type: "error", message: "仅房主可一键补满陪练" });
+            return;
+          }
+          if (
+            ctx.state.phase !== "waiting" &&
+            ctx.state.phase !== "showdown"
+          ) {
+            sendJson(ws, {
+              type: "error",
+              message: "请在本局结束后再一键补满陪练",
+            });
+            return;
+          }
+          const targetCount = Math.max(
+            2,
+            Math.min(9, Math.floor(Number(msg.targetCount) || 6)),
+          );
+          let addedAny = false;
+          while (ctx.state.players.length < targetCount) {
+            const added = addSingleBotToRoom(ctx);
+            if (!added.ok) break;
+            addedAny = true;
+          }
+          if (addedAny) {
+            broadcastRoomState(ctx);
+            broadcastRoomsList();
+          }
           return;
         }
 
@@ -2699,6 +2769,26 @@ async function startServer() {
             sendJson(ws, {
               type: "error",
               message: res.error ?? "大小盲设置无效",
+            });
+            return;
+          }
+          broadcastRoomState(ctx);
+          broadcastRoomsList();
+          return;
+        }
+
+        if (msg.type === "update_squid_settings") {
+          if (!isRoomHost) {
+            sendJson(ws, { type: "error", message: "仅房主可修改鱿鱼游戏设置" });
+            return;
+          }
+          const res = updateTableSquidConfig(ctx.state, msg.config ?? {}, {
+            resetCurrentRound: Boolean(msg.resetCurrentRound),
+          });
+          if (!res.ok) {
+            sendJson(ws, {
+              type: "error",
+              message: res.error ?? "鱿鱼游戏设置无效",
             });
             return;
           }

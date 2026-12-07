@@ -31,6 +31,7 @@ import type {
   PlayerNudgeEvent,
   RoomSummary,
   ServerWsMessage,
+  SquidGameConfig,
 } from "./shared/types";
 import type { BotChatConfigRequest } from "./components/TableChatPanel";
 import { type ChipActionKind, soundFx } from "./utils/soundFx";
@@ -851,6 +852,7 @@ export default function App() {
       startingChips: number;
       turnTimeoutSec: number;
       allowRebuy?: boolean;
+      squidConfig?: Partial<SquidGameConfig>;
     }): Promise<RoomSummary | null> => {
       try {
         const res = await fetch(getApiUrl("/api/rooms"), {
@@ -1241,6 +1243,9 @@ export default function App() {
               sendWs({ type: "nudge_player", targetPlayerId })
             }
             onAddBot={() => sendWs({ type: "add_bot" })}
+            onFillBots={(targetCount) =>
+              sendWs({ type: "fill_bots", targetCount })
+            }
             onRemoveBot={(botId) => sendWs({ type: "remove_bot", botId })}
             onRebuy={() => sendWs({ type: "rebuy" })}
             onUpdateBlindSettings={(params) =>
@@ -1249,6 +1254,13 @@ export default function App() {
                 smallBlind: params.smallBlind,
                 bigBlind: params.bigBlind,
                 manualBlindTarget: params.manualBlindTarget,
+              })
+            }
+            onUpdateSquidSettings={(config, resetCurrentRound) =>
+              sendWs({
+                type: "update_squid_settings",
+                config,
+                resetCurrentRound,
               })
             }
             onAction={handleAction}

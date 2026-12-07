@@ -44,10 +44,16 @@ import type {
   ManualBlindTarget,
   PlayerAction,
   PlayerNudgeEvent,
+  SquidGameConfig,
 } from '../shared/types';
 import type { AvatarImpactEvent, ImpactBubbleKind } from '../utils/avatarImpactFx';
+import { soundFx } from '../utils/soundFx';
 import { ActionDock } from './ActionDock';
-import { BlindSettingsModal, type BotChatConfigRequest } from './BlindSettingsModal';
+import {
+  BlindSettingsModal,
+  type BotChatConfigRequest,
+  type SettingsTab,
+} from './BlindSettingsModal';
 import { ChipStackVisual2D } from './ChipStack2D';
 import { type SessionReviewFetchResult, HandReviewModal } from './HandReviewModal';
 import { PlayerProfileModal } from './PlayerProfileModal';
@@ -88,6 +94,7 @@ interface PokerTableProps {
   onToggleAutoNext: (enabled: boolean) => void;
   onNudgePlayer: (targetPlayerId: string) => void;
   onAddBot: () => void;
+  onFillBots?: (targetCount?: number) => void;
   onRemoveBot: (botId: string) => void;
   onRebuy: () => void;
   onUpdateBlindSettings: (params: {
@@ -95,6 +102,10 @@ interface PokerTableProps {
     bigBlind: number;
     manualBlindTarget: ManualBlindTarget | null;
   }) => void;
+  onUpdateSquidSettings?: (
+    config: Partial<SquidGameConfig>,
+    resetCurrentRound?: boolean
+  ) => void;
   onAction: (action: PlayerAction) => void;
   onSendChat: (text: string) => void;
   onConfigureBotChat: (
@@ -146,9 +157,11 @@ export function PokerTable({
   onToggleAutoNext,
   onNudgePlayer,
   onAddBot,
+  onFillBots,
   onRemoveBot,
   onRebuy,
   onUpdateBlindSettings,
+  onUpdateSquidSettings,
   onAction,
   onSendChat,
   onConfigureBotChat,
@@ -159,6 +172,9 @@ export function PokerTable({
   const [inspectedPlayerId, setInspectedPlayerId] = useState<string | null>(null);
   const [chatOpen, setChatOpen] = useState(false);
   const [blindModalOpen, setBlindModalOpen] = useState(false);
+  const [settingsInitialTab, setSettingsInitialTab] = useState<SettingsTab>('blinds');
+  const [fillingBots, setFillingBots] = useState(false);
+  const lastSquidSfxKeyRef = useRef<string>('');
   const [handReviewOpen, setHandReviewOpen] = useState(false);
   const [handReviewMode, setHandReviewMode] = useState<'browse' | 'leaving'>('browse');
   const [leavePromptOpen, setLeavePromptOpen] = useState(false);
@@ -401,6 +417,31 @@ export function PokerTable({
       impactFxTimersRef.current.set(id, timerId);
     });
   }, [table.phase, table.handNumber, table.winners]);
+
+  useEffect(() => {
+    if (muted || table.phase !== 'showdown' || !table.squidGame.config.enabled) return;
+    const settledHere = table.squidGame.lastSettlement?.handNumber === table.handNumber;
+    const awardedHere =
+      table.squidGame.lastAwardedHandNumber === table.handNumber &&
+      table.squidGame.lastAwardedPlayerIds.length > 0;
+    if (!settledHere && !awardedHere) return;
+    const key = `${table.handNumber}:${settledHere ? 'settle' : 'award'}`;
+    if (lastSquidSfxKeyRef.current === key) return;
+    lastSquidSfxKeyRef.current = key;
+    if (settledHere) {
+      soundFx.playSquidSettlement();
+    } else {
+      soundFx.playSquidAward();
+    }
+  }, [
+    muted,
+    table.phase,
+    table.handNumber,
+    table.squidGame.config.enabled,
+    table.squidGame.lastSettlement,
+    table.squidGame.lastAwardedHandNumber,
+    table.squidGame.lastAwardedPlayerIds,
+  ]);
 
   // Display synchronized nudge bubble & pulse on target seat with independent per-player timer
   useEffect(() => {
@@ -862,7 +903,10 @@ export function PokerTable({
           <button
             type="button"
             data-testid="open-table-settings-btn"
-            onClick={() => setBlindModalOpen(true)}
+            onClick={() => {
+              setSettingsInitialTab('blinds');
+              setBlindModalOpen(true);
+            }}
             aria-label="打开牌桌设置"
             className="touch-manipulation flex h-8 items-center gap-1 px-2 text-xs text-[#B5C0BA] hover:text-[#F0DFB3] transition-colors whitespace-nowrap"
           >
@@ -1007,6 +1051,53 @@ export function PokerTable({
                     </button>
                   </>
                 )}
+
+                {table.squidGame.config.enabled && (() => {
+                  const sq = table.squidGame;
+                  const participants = table.players.filter((p) =>
+                    sq.activeParticipantIds.includes(p.id)
+                  );
+                  const zeroCount = participants.filter(
+                    (p) => (sq.playerSquids[p.id] ?? 0) === 0
+                  ).length;
+                  const isBubble =
+                    sq.remainingSquids > 0 && (zeroCount <= 2 || sq.remainingSquids <= 2);
+                  const multTag =
+                    sq.config.multiplierRule === 'double'
+                      ? '翻倍'
+                      : sq.config.multiplierRule === 'linear'
+                        ? '阶梯'
+                        : '平价';
+                  return (
+                    <>
+                      <span aria-hidden="true" className="h-3 w-px bg-white/[0.1]" />
+                      <button
+                        type="button"
+                        data-testid="hud-squid-pill"
+                        onClick={() => {
+                          setSettingsInitialTab('squid');
+                          setBlindModalOpen(true);
+                        }}
+                        title="点击查看或调整鱿鱼游戏规则"
+                        className={`touch-manipulation inline-flex items-center gap-1.5 rounded-full border px-2.5 py-0.5 font-mono-num text-[11px] font-semibold transition-colors whitespace-nowrap cursor-pointer ${
+                          isBubble
+                            ? 'border-[#EF4444]/65 bg-[#2A1012]/90 text-[#FCA5A5] animate-pulse motion-reduce:animate-none'
+                            : 'border-[#D4A853]/45 bg-[#1B160C]/90 text-[#F2DFAA] hover:border-[#D4A853]'
+                        }`}
+                      >
+                        <span>{isBubble ? '⚠ 泡沫 · 🦑' : '🦑'}</span>
+                        <span>
+                          {sq.roundNumber > 0
+                            ? `R${sq.roundNumber} · 余${sq.remainingSquids}/${sq.totalSquidsInRound}`
+                            : '鱿鱼待开轮'}
+                        </span>
+                        <span className="text-[10px] opacity-80">
+                          · {sq.config.bountyPerSquid}({multTag})
+                        </span>
+                      </button>
+                    </>
+                  );
+                })()}
               </section>
             );
           })()}
@@ -1023,6 +1114,14 @@ export function PokerTable({
               opponents.map((opp) => {
                 const win = winnerMap.get(opp.id);
                 const oppProfile = resolvePlayerAvatarProfile(opp, leaderboard);
+                const sq = table.squidGame;
+                const sqZeroCount = sq.activeParticipantIds.filter(
+                  (id) => (sq.playerSquids[id] ?? 0) === 0
+                ).length;
+                const sqBubble =
+                  sq.config.enabled &&
+                  sq.remainingSquids > 0 &&
+                  (sqZeroCount <= 2 || sq.remainingSquids <= 2);
                 return (
                   <SeatNode
                     key={opp.id}
@@ -1045,6 +1144,15 @@ export function PokerTable({
                     isNewlyJoined={Boolean(newlyJoinedIds[opp.id])}
                     compact={compactOpponents}
                     canRemoveBot={canRemoveBots}
+                    squidEnabled={sq.config.enabled}
+                    squidCount={opp.squids ?? sq.playerSquids[opp.id] ?? 0}
+                    squidWeightedUnits={opp.squidWeightedUnits ?? 0}
+                    squidIsBubble={sqBubble}
+                    squidJustAwarded={
+                      table.phase === 'showdown' &&
+                      sq.lastAwardedHandNumber === table.handNumber &&
+                      sq.lastAwardedPlayerIds.includes(opp.id)
+                    }
                     onRemoveBot={onRemoveBot}
                     onNudgePlayer={onNudgePlayer}
                     onInspectPlayer={setInspectedPlayerId}
@@ -1168,6 +1276,65 @@ export function PokerTable({
             </div>
           )}
 
+          {/* Squid Game Settlement / 7-2 Bonus Banner */}
+          {table.phase === 'showdown' &&
+            table.squidGame.lastSevenTwoWinner?.handNumber === table.handNumber && (
+              <div
+                data-testid="seven-two-banner"
+                className="pointer-events-auto flex items-center gap-2 rounded border border-[#D4A853]/55 bg-[#19140B]/95 px-3.5 py-1 text-xs text-[#F5E4B8]"
+              >
+                <span>🃏 7-2 彩头！</span>
+                <strong>{table.squidGame.lastSevenTwoWinner.playerName}</strong>
+                <span className="font-mono-num font-bold text-[#8CC9AA]">
+                  +{table.squidGame.lastSevenTwoWinner.totalBonus}
+                </span>
+              </div>
+            )}
+
+          {table.phase === 'showdown' &&
+            table.squidGame.lastSettlement?.handNumber === table.handNumber && (
+              <div
+                data-testid="squid-settlement-banner"
+                className="pointer-events-auto flex flex-wrap items-center justify-center gap-x-3 gap-y-1 rounded border border-[#D4A853]/55 bg-[#130E0D]/95 px-4 py-1.5 text-xs shadow-lg animate-chip-impact"
+              >
+                <span className="font-semibold text-[#F2DFAA]">
+                  🦑 第 {table.squidGame.lastSettlement.roundNumber} 轮鱿鱼结算
+                </span>
+                {table.squidGame.lastSettlement.totalTransferred === 0 ? (
+                  <span className="text-[#8CC9AA]">全员上岸，本轮免罚！</span>
+                ) : (
+                  table.squidGame.lastSettlement.details.map((d) => (
+                    <span key={d.playerId} className="inline-flex items-center gap-1 font-mono-num">
+                      <span className={d.isLoser ? 'text-[#FCA5A5] font-semibold' : 'text-[#DCE2DF]'}>
+                        {d.playerName}
+                      </span>
+                      <span className="text-[10px] text-[#8E9893]">({d.squids}🦑)</span>
+                      <span
+                        className={
+                          d.netChange >= 0
+                            ? 'font-bold text-[#8CC9AA]'
+                            : 'font-bold text-[#F87171]'
+                        }
+                      >
+                        {d.netChange >= 0 ? `+${d.netChange}` : d.netChange}
+                      </span>
+                    </span>
+                  ))
+                )}
+                <button
+                  type="button"
+                  data-testid="open-squid-ledger-btn"
+                  onClick={() => {
+                    setSettingsInitialTab('squid');
+                    setBlindModalOpen(true);
+                  }}
+                  className="ml-1 rounded border border-[#D4A853]/45 bg-[#1B160C] px-2 py-0.5 text-[10.5px] font-medium text-[#F2DFAA] hover:bg-[#2B210B] transition-colors cursor-pointer"
+                >
+                  账本
+                </button>
+              </div>
+            )}
+
           {/* Pre-hand / Between-hands Controls */}
           {(table.phase === 'waiting' || table.phase === 'showdown') && (
             <div className="pointer-events-auto flex flex-wrap items-center justify-center gap-2">
@@ -1244,6 +1411,29 @@ export function PokerTable({
                 </button>
               )}
 
+              {canAddBot && onFillBots && table.players.length < 8 && (
+                <button
+                  type="button"
+                  data-testid="fill-bots-btn"
+                  disabled={isReconnecting || fillingBots}
+                  onClick={() => {
+                    if (fillingBots) return;
+                    setFillingBots(true);
+                    onFillBots(table.players.length < 6 ? 6 : 8);
+                    window.setTimeout(() => setFillingBots(false), 600);
+                  }}
+                  className="touch-manipulation flex h-11 sm:h-9 items-center gap-1.5 rounded border border-[#D4A853]/35 bg-[#0B0E10]/88 backdrop-blur-sm px-3 text-xs sm:text-sm font-medium text-[#E8CF96] hover:border-[#D4A853]/70 hover:bg-[#171510] transition-colors whitespace-nowrap shrink-0 disabled:opacity-45 disabled:cursor-not-allowed cursor-pointer"
+                >
+                  <span>
+                    {fillingBots
+                      ? '补入中…'
+                      : table.players.length < 6
+                        ? '补满6人'
+                        : '补满8人'}
+                  </span>
+                </button>
+              )}
+
               {canTopUp && !isSelfBusted && (
                 <button
                   type="button"
@@ -1313,33 +1503,52 @@ export function PokerTable({
           aria-label="我的手牌与操作区"
           className="pointer-events-auto mx-auto flex w-full max-w-3xl flex-col gap-2"
         >
-          {selfPlayer && (
-            <SeatNode
-              player={selfPlayer}
-              positionLabel={seatPositionMap.get(selfPlayer.id)}
-              syncedProfile={resolvePlayerAvatarProfile(
-                selfPlayer,
-                leaderboard,
-                selfProfileFallback
-              )}
-              isSelf
-              isTurn={table.currentTurnPlayerId === selfPlayer.id}
-              isDealer={displayDealerSeat === selfPlayer.seatIndex}
-              isSmallBlind={displaySbSeat === selfPlayer.seatIndex}
-              isBigBlind={displayBbSeat === selfPlayer.seatIndex}
-              isWinner={winnerMap.has(selfPlayer.id)}
-              winAmount={winnerMap.get(selfPlayer.id)?.amount}
-              highlightedCards={highlightedCards}
-              secondsRemaining={getSecondsLeft(selfPlayer.id)}
-              turnTimeoutSec={table.turnTimeoutSec}
-              chatBubble={activeBubbles.get(selfPlayer.id) ?? null}
-              impactFx={impactFxMap[selfPlayer.id] ?? null}
-              nudgeFx={nudgeFxMap[selfPlayer.id] ?? null}
-              isNewlyJoined={Boolean(newlyJoinedIds[selfPlayer.id])}
-              onInspectPlayer={setInspectedPlayerId}
-              onOpenAchievements={onOpenAchievements}
-            />
-          )}
+          {selfPlayer && (() => {
+            const sq = table.squidGame;
+            const sqZeroCount = sq.activeParticipantIds.filter(
+              (id) => (sq.playerSquids[id] ?? 0) === 0
+            ).length;
+            const sqBubble =
+              sq.config.enabled &&
+              sq.remainingSquids > 0 &&
+              (sqZeroCount <= 2 || sq.remainingSquids <= 2);
+            return (
+              <SeatNode
+                player={selfPlayer}
+                positionLabel={seatPositionMap.get(selfPlayer.id)}
+                syncedProfile={resolvePlayerAvatarProfile(
+                  selfPlayer,
+                  leaderboard,
+                  selfProfileFallback
+                )}
+                isSelf
+                isTurn={table.currentTurnPlayerId === selfPlayer.id}
+                isDealer={displayDealerSeat === selfPlayer.seatIndex}
+                isSmallBlind={displaySbSeat === selfPlayer.seatIndex}
+                isBigBlind={displayBbSeat === selfPlayer.seatIndex}
+                isWinner={winnerMap.has(selfPlayer.id)}
+                winAmount={winnerMap.get(selfPlayer.id)?.amount}
+                highlightedCards={highlightedCards}
+                secondsRemaining={getSecondsLeft(selfPlayer.id)}
+                turnTimeoutSec={table.turnTimeoutSec}
+                chatBubble={activeBubbles.get(selfPlayer.id) ?? null}
+                impactFx={impactFxMap[selfPlayer.id] ?? null}
+                nudgeFx={nudgeFxMap[selfPlayer.id] ?? null}
+                isNewlyJoined={Boolean(newlyJoinedIds[selfPlayer.id])}
+                squidEnabled={sq.config.enabled}
+                squidCount={selfPlayer.squids ?? sq.playerSquids[selfPlayer.id] ?? 0}
+                squidWeightedUnits={selfPlayer.squidWeightedUnits ?? 0}
+                squidIsBubble={sqBubble}
+                squidJustAwarded={
+                  table.phase === 'showdown' &&
+                  sq.lastAwardedHandNumber === table.handNumber &&
+                  sq.lastAwardedPlayerIds.includes(selfPlayer.id)
+                }
+                onInspectPlayer={setInspectedPlayerId}
+                onOpenAchievements={onOpenAchievements}
+              />
+            );
+          })()}
 
           <ActionDock
             available={table.myAvailableActions}
@@ -1385,6 +1594,7 @@ export function PokerTable({
 
       <BlindSettingsModal
         open={blindModalOpen}
+        initialTab={settingsInitialTab}
         table={table}
         isHost={isHost}
         botChatStatus={botChatStatus}
@@ -1393,6 +1603,7 @@ export function PokerTable({
         onToggleBgm={onToggleBgm}
         onToggleMute={onToggleMute}
         onSave={onUpdateBlindSettings}
+        onSaveSquid={onUpdateSquidSettings}
         onConfigureBotChat={onConfigureBotChat}
         onClose={() => setBlindModalOpen(false)}
       />

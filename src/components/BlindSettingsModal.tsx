@@ -1,12 +1,15 @@
 import { useEffect, useMemo, useState } from 'react';
 import { X } from 'lucide-react';
+import { sanitizeSquidConfig } from '../shared/squidGame';
 import type {
   BlindRoleTarget,
   BotChatStatus,
   ClientPlayerView,
   ClientTableView,
   ManualBlindTarget,
+  SquidGameConfig,
 } from '../shared/types';
+import { SquidConfigFields } from './SquidConfigFields';
 
 export interface BotChatConfigRequest {
   enabled: boolean;
@@ -15,10 +18,11 @@ export interface BotChatConfigRequest {
   testConnection?: boolean;
 }
 
-type SettingsTab = 'blinds' | 'companion';
+export type SettingsTab = 'blinds' | 'squid' | 'companion';
 
 interface BlindSettingsModalProps {
   open: boolean;
+  initialTab?: SettingsTab;
   table: ClientTableView;
   isHost: boolean;
   botChatStatus?: BotChatStatus;
@@ -31,6 +35,7 @@ interface BlindSettingsModalProps {
     bigBlind: number;
     manualBlindTarget: ManualBlindTarget | null;
   }) => void;
+  onSaveSquid?: (config: Partial<SquidGameConfig>, resetCurrentRound?: boolean) => void;
   onConfigureBotChat?: (
     params: BotChatConfigRequest
   ) => Promise<{ ok: boolean; error?: string; status?: BotChatStatus }>;
@@ -118,6 +123,7 @@ function previewSeatsClient(
 
 export function BlindSettingsModal({
   open,
+  initialTab = 'blinds',
   table,
   isHost,
   botChatStatus = { enabled: false, configured: false, source: 'none' },
@@ -126,10 +132,11 @@ export function BlindSettingsModal({
   onToggleBgm,
   onToggleMute,
   onSave,
+  onSaveSquid,
   onConfigureBotChat,
   onClose,
 }: BlindSettingsModalProps) {
-  const [activeTab, setActiveTab] = useState<SettingsTab>('blinds');
+  const [activeTab, setActiveTab] = useState<SettingsTab>(initialTab);
   const [sbInput, setSbInput] = useState(
     String(table.pendingBlinds?.smallBlind ?? table.smallBlind)
   );
@@ -139,6 +146,13 @@ export function BlindSettingsModal({
   const [manualTarget, setManualTarget] = useState<ManualBlindTarget | null>(
     table.manualBlindTarget
   );
+  const [squidDraft, setSquidDraft] = useState<SquidGameConfig>(() =>
+    sanitizeSquidConfig(
+      table.squidGame.pendingConfig ?? table.squidGame.config,
+      table.bigBlind
+    )
+  );
+  const [ledgerExpanded, setLedgerExpanded] = useState(true);
   const [error, setError] = useState<string | null>(null);
 
   // Bot chat & companion settings state (moved cleanly out of TableChatPanel)
@@ -152,18 +166,28 @@ export function BlindSettingsModal({
 
   useEffect(() => {
     if (!open) return;
+    setActiveTab(initialTab);
     setSbInput(String(table.pendingBlinds?.smallBlind ?? table.smallBlind));
     setBbInput(String(table.pendingBlinds?.bigBlind ?? table.bigBlind));
     setManualTarget(table.manualBlindTarget);
+    setSquidDraft(
+      sanitizeSquidConfig(
+        table.squidGame.pendingConfig ?? table.squidGame.config,
+        table.bigBlind
+      )
+    );
     setBotEnabledDraft(botChatStatus.enabled);
     setError(null);
     setBotFeedback(null);
   }, [
     open,
+    initialTab,
     table.smallBlind,
     table.bigBlind,
     table.pendingBlinds,
     table.manualBlindTarget,
+    table.squidGame.config,
+    table.squidGame.pendingConfig,
     botChatStatus.enabled,
   ]);
 
@@ -317,6 +341,22 @@ export function BlindSettingsModal({
           >
             盲注与盲位
             {activeTab === 'blinds' && (
+              <span className="absolute inset-x-0 bottom-0 h-[2px] bg-[#D4A853]" />
+            )}
+          </button>
+
+          <button
+            type="button"
+            data-testid="settings-tab-squid"
+            onClick={() => setActiveTab('squid')}
+            className={`relative pb-2.5 font-medium transition-colors ${
+              activeTab === 'squid'
+                ? 'text-[#F0DFB3]'
+                : 'text-[#87928C] hover:text-[#D5DDD8]'
+            }`}
+          >
+            🦑 鱿鱼游戏
+            {activeTab === 'squid' && (
               <span className="absolute inset-x-0 bottom-0 h-[2px] bg-[#D4A853]" />
             )}
           </button>
@@ -580,7 +620,213 @@ export function BlindSettingsModal({
           </form>
         )}
 
-        {/* Tab 2: Companion & Audio Settings */}
+        {/* Tab 2: Multi-dimensional Squid Game Settings + Persistent Settlement Ledger */}
+        {activeTab === 'squid' && (
+          <div className="max-h-[76vh] overflow-y-auto p-6 space-y-4">
+            {!isHost && (
+              <div className="rounded border border-white/[0.1] bg-[#0B0F11] px-3 py-2 text-[11px] text-[#9BA5A0]">
+                当前为只读视图（仅房主可修改鱿鱼规则）。生效版本：
+                <span className="font-mono-num text-[#E8CF96]"> v{table.squidGame.configVersion}</span>
+              </div>
+            )}
+
+            {table.squidGame.pendingConfig && (
+              <div
+                data-testid="squid-pending-notice"
+                className="rounded border border-[#D4A853]/45 bg-[#1B160C]/90 px-3 py-2 text-[11px] text-[#F2DFAA]"
+              >
+                已有待应用新规则（单价 {table.squidGame.pendingConfig.bountyPerSquid}），
+                {table.squidGame.pendingResetRound
+                  ? '将在本手结束后重开新轮并生效。'
+                  : '将在下一轮鱿鱼局开始时生效（当前手仍按冻结快照结算）。'}
+              </div>
+            )}
+
+            <div className="flex items-center justify-between gap-2 rounded-lg border border-white/[0.08] bg-[#080A0C] px-3.5 py-2.5">
+              <div>
+                <div className="text-xs font-medium text-[#EFECE4]">
+                  启用本桌鱿鱼游戏
+                  <span className="ml-2 font-mono-num text-[10px] text-[#8E9893]">
+                    v{table.squidGame.configVersion}
+                  </span>
+                </div>
+                <div className="mt-0.5 text-[11px] text-[#7D8882]">
+                  {!isHost
+                    ? '仅房主可调整鱿鱼游戏规则'
+                    : table.phase !== 'waiting' && table.phase !== 'showdown'
+                      ? '本手牌进行中，保存后将排队至下一手/下一轮生效'
+                      : table.squidGame.remainingSquids > 0 && table.squidGame.config.enabled
+                        ? '本轮进行中，常规保存将在下轮生效（或点重开立即切换）'
+                        : '保存后立即生效'}
+                </div>
+              </div>
+              <button
+                type="button"
+                role="switch"
+                aria-checked={squidDraft.enabled}
+                disabled={!isHost}
+                data-testid="settings-squid-enable-toggle"
+                onClick={() =>
+                  setSquidDraft((prev) =>
+                    sanitizeSquidConfig({ enabled: !prev.enabled }, table.bigBlind, prev)
+                  )
+                }
+                className={`relative inline-flex h-5 w-9 shrink-0 items-center rounded-full border transition-colors disabled:opacity-45 cursor-pointer ${
+                  squidDraft.enabled
+                    ? 'border-[#D4A853]/70 bg-[#D4A853]/26'
+                    : 'border-white/[0.12] bg-[#161B1D]'
+                }`}
+              >
+                <span
+                  className={`inline-block h-3.5 w-3.5 rounded-full transition-transform ${
+                    squidDraft.enabled
+                      ? 'translate-x-[17px] bg-[#F3DFAC]'
+                      : 'translate-x-[2px] bg-[#78847E]'
+                  }`}
+                />
+              </button>
+            </div>
+
+            {squidDraft.enabled && (
+              <SquidConfigFields
+                value={squidDraft}
+                bigBlind={table.bigBlind}
+                disabled={!isHost}
+                showSplitPotRule
+                tablePlayers={table.players}
+                activeSquidState={table.squidGame}
+                dealerSeatIndex={table.dealerSeatIndex}
+                onChange={setSquidDraft}
+              />
+            )}
+
+            {/* Persistent Pairwise Settlement Ledger (I-02) */}
+            <section
+              data-testid="squid-ledger-section"
+              className="rounded border border-white/[0.08] bg-[#080A0C] p-3 space-y-2.5"
+            >
+              <button
+                type="button"
+                onClick={() => setLedgerExpanded((prev) => !prev)}
+                className="flex w-full items-center justify-between text-left text-xs font-medium text-[#EFECE4] cursor-pointer"
+              >
+                <span>
+                  历史结算账本（{table.squidGame.settlementHistory.length} 笔）
+                </span>
+                <span className="text-[11px] text-[#8E9893]">
+                  {ledgerExpanded ? '收起' : '展开'}
+                </span>
+              </button>
+
+              {ledgerExpanded &&
+                (table.squidGame.settlementHistory.length === 0 ? (
+                  <p className="text-[11px] text-[#7D8882]">
+                    本桌暂无鱿鱼结算记录；每轮触发结算后将持久化记录逐笔转账明细与零和校验状态。
+                  </p>
+                ) : (
+                  <div className="max-h-52 space-y-2 overflow-y-auto pr-0.5">
+                    {table.squidGame.settlementHistory.map((rec, idx) => (
+                      <div
+                        key={`${rec.roundNumber}-${rec.handNumber}-${rec.triggerReason}-${idx}`}
+                        className="rounded border border-white/[0.06] bg-[#0C1012] p-2.5 text-[11px] space-y-1.5"
+                      >
+                        <div className="flex flex-wrap items-center justify-between gap-2">
+                          <span className="font-semibold text-[#E8CF96]">
+                            第 {rec.roundNumber} 轮 · 第 {rec.handNumber} 手 ·{' '}
+                            {rec.triggerReason === 'single_zero'
+                              ? '剩1人0鱿鱼'
+                              : rec.triggerReason === 'player_leave'
+                                ? '中途离桌结清'
+                                : '鱿鱼池分完'}
+                          </span>
+                          <span className="font-mono-num text-[10px] text-[#6EE7B7]">
+                            v{rec.configVersion} · {rec.zeroSumVerified ? '零和校验 ✓' : '异常'}
+                          </span>
+                        </div>
+
+                        {rec.transfers.length === 0 ? (
+                          <div className="text-[#8CC9AA]">全员上岸，0 筹码划转。</div>
+                        ) : (
+                          <div className="space-y-1">
+                            {rec.transfers.map((tr, ti) => (
+                              <div
+                                key={`${tr.fromPlayerId}-${tr.toPlayerId}-${ti}`}
+                                className="flex flex-wrap items-center justify-between gap-2 font-mono-num text-[10.5px] text-[#CFD6D2]"
+                              >
+                                <span>
+                                  {tr.fromPlayerName} → {tr.toPlayerName}
+                                  <span className="text-[#7D8882]">
+                                    {' '}
+                                    ({tr.receiverSquids}🦑·{tr.receiverWeightedUnits}×)
+                                  </span>
+                                </span>
+                                <span className="text-[#F5E4B8]">
+                                  {tr.finalAmount}
+                                  {tr.finalAmount < tr.rawAmount && (
+                                    <span className="text-[#F59E0B]">
+                                      {' '}
+                                      (原{tr.rawAmount}·短码封顶
+                                      {tr.roundingDelta > 0 ? `+${tr.roundingDelta}余数` : ''})
+                                    </span>
+                                  )}
+                                </span>
+                              </div>
+                            ))}
+                          </div>
+                        )}
+                      </div>
+                    ))}
+                  </div>
+                ))}
+            </section>
+
+            <div className="flex flex-wrap items-center justify-end gap-2 border-t border-white/[0.07] pt-4">
+              <button
+                type="button"
+                onClick={onClose}
+                className="h-9 px-3 text-xs text-[#9AA5A0] hover:text-white transition-colors"
+              >
+                {isHost ? '取消' : '关闭'}
+              </button>
+              {isHost && onSaveSquid && (
+                <>
+                  {table.squidGame.config.enabled &&
+                    table.squidGame.remainingSquids > 0 &&
+                    squidDraft.enabled && (
+                      <button
+                        type="button"
+                        data-testid="save-squid-reset-btn"
+                        onClick={() => {
+                          onSaveSquid(squidDraft, true);
+                          onClose();
+                        }}
+                        className="h-9 rounded-md border border-[#D4A853]/55 bg-[#1B160C] px-3 text-xs font-medium text-[#F2DFAA] hover:bg-[#292112] transition-colors"
+                      >
+                        保存并重开本轮
+                      </button>
+                    )}
+                  <button
+                    type="button"
+                    data-testid="save-squid-settings-btn"
+                    onClick={() => {
+                      onSaveSquid(squidDraft, false);
+                      onClose();
+                    }}
+                    className="h-9 rounded-md bg-[#D4A853] px-4 text-xs font-semibold text-[#0F1210] hover:bg-[#E1B968] transition-colors"
+                  >
+                    {table.squidGame.config.enabled &&
+                    table.squidGame.remainingSquids > 0 &&
+                    squidDraft.enabled
+                      ? '保存（下轮生效）'
+                      : '保存鱿鱼设置'}
+                  </button>
+                </>
+              )}
+            </div>
+          </div>
+        )}
+
+        {/* Tab 3: Companion & Audio Settings */}
         {activeTab === 'companion' && (
           <div className="p-6 space-y-6">
             {/* Audio controls */}

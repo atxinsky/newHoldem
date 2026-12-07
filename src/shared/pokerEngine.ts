@@ -4,6 +4,14 @@ import type {
   EquippedAchievementPref,
 } from './achievements';
 import { evaluateBestHand } from './handEvaluator';
+import {
+  applySquidAfterHand,
+  computeWeightedSquidUnits,
+  createInitialSquidState,
+  handleSquidPlayerLeave,
+  handleSquidPlayerRebind,
+  syncSquidRoundOnHandStart,
+} from './squidGame';
 import type {
   AvailableActions,
   Card,
@@ -17,6 +25,7 @@ import type {
   PotTimelinePoint,
   Rank,
   SidePotInfo,
+  SquidGameConfig,
   StreetPhase,
   Suit,
   TablePlayer,
@@ -80,7 +89,8 @@ export function createTableState(
   bigBlind: number = DEFAULT_BIG_BLIND,
   startingChips: number = STARTING_CHIPS,
   turnTimeoutSec: number = DEFAULT_TURN_TIMEOUT_SEC,
-  allowRebuy: boolean = true
+  allowRebuy: boolean = true,
+  squidConfig?: Partial<SquidGameConfig>
 ): TableState {
   const safeStarting = Math.max(bigBlind * 5, Math.floor(startingChips || STARTING_CHIPS));
   const safeTurnTimeoutSec = sanitizeTurnTimeoutSec(turnTimeoutSec);
@@ -114,6 +124,7 @@ export function createTableState(
     deck: [],
     players: [],
     winners: [],
+    mainPotWinnerIds: [],
     actionLog: [],
     currentPotTimeline: [],
     currentHandActions: [],
@@ -121,6 +132,7 @@ export function createTableState(
     playerStats: {},
     currentHandVpipIds: [],
     currentHandRecorded: false,
+    squidGame: createInitialSquidState(bigBlind, squidConfig),
   };
 }
 
@@ -553,6 +565,7 @@ export function rebindPlayerIdInTable(
       if (hw.playerId === oldPlayerId) hw.playerId = newPlayerId;
     }
   }
+  handleSquidPlayerRebind(state, oldPlayerId, newPlayerId);
   return true;
 }
 
@@ -584,11 +597,13 @@ export function removePlayerFromTable(state: TableState, playerId: string): void
     state.deadContributions.push(removed.totalContributed);
   }
 
+  const removedName = removed.name;
+  handleSquidPlayerLeave(state, playerId, Date.now());
   state.players.splice(idx, 1);
   if (state.manualBlindTarget?.seatIndex === removed.seatIndex) {
     state.manualBlindTarget = null;
   }
-  pushLog(state, `${removed.name} 离开了牌桌`);
+  pushLog(state, `${removedName} 离开了牌桌`);
 
   if (state.hostId === playerId) {
     const nextHuman = getSortedPlayers(state).find((p) => !p.isBot && p.connected);
@@ -713,6 +728,7 @@ export function startNewHand(
   state.raiseLockedPlayerIds = [];
   state.communityCards = [];
   state.winners = [];
+  state.mainPotWinnerIds = [];
   state.currentPotTimeline = [];
   state.currentHandActions = [];
   state.currentHandVpipIds = [];
@@ -770,6 +786,7 @@ export function startNewHand(
   }
 
   pushLog(state, `--- 第 ${state.handNumber} 局开始 (盲注 ${state.smallBlind}/${state.bigBlind}) ---`);
+  syncSquidRoundOnHandStart(state);
 
   // Determine first actor preflop
   const firstCandidate =
@@ -1318,6 +1335,14 @@ function finalizeHandReplayAndStats(state: TableState, now: number): void {
     state.playerStats[p.id] = prev;
   }
 
+  const squidResult = applySquidAfterHand(state, now);
+  for (const [pid, delta] of Object.entries(squidResult.netDeltaByPlayerId)) {
+    if (delta !== 0 && state.playerStats[pid]) {
+      state.playerStats[pid].sessionNetChips =
+        (state.playerStats[pid].sessionNetChips ?? 0) + delta;
+    }
+  }
+
   const record: HandReplayRecord = {
     handNumber: state.handNumber,
     timestamp: now,
@@ -1335,6 +1360,7 @@ function finalizeHandReplayAndStats(state: TableState, now: number): void {
         const w = winnerMap.get(p.id);
         const netChange = w ? w.netChange : -p.totalContributed;
         const autoPublic = !wonByFoldOnly && !p.folded;
+        const squidNet = squidResult.netDeltaByPlayerId[p.id] ?? 0;
         return {
           id: p.id,
           name: p.name,
@@ -1342,6 +1368,7 @@ function finalizeHandReplayAndStats(state: TableState, now: number): void {
           seatIndex: p.seatIndex,
           chipsAfter: p.chips,
           netChange,
+          ...(squidNet !== 0 ? { squidNetChange: squidNet } : {}),
           folded: p.folded,
           allIn: p.allIn,
           revealed: Boolean(p.revealed || autoPublic),
@@ -1350,6 +1377,11 @@ function finalizeHandReplayAndStats(state: TableState, now: number): void {
       }),
     actions: [...state.currentHandActions],
     potTimeline: [...state.currentPotTimeline],
+    ...(squidResult.awardedPlayerIds.length > 0
+      ? { squidAwardedPlayerIds: squidResult.awardedPlayerIds }
+      : {}),
+    ...(squidResult.settlement ? { squidSettlement: squidResult.settlement } : {}),
+    ...(squidResult.bubbleContext ? { squidBubbleContext: squidResult.bubbleContext } : {}),
   };
 
   state.handHistory.push(record);
@@ -1418,6 +1450,7 @@ function resolveFoldWin(state: TableState, now: number = Date.now()): void {
       netChange,
     },
   ];
+  state.mainPotWinnerIds = [winner.id];
   pushLog(state, `${winner.name} 赢得底池 ${totalPot}（对手弃牌）`);
   finalizeHandReplayAndStats(state, now);
 }
@@ -1450,6 +1483,8 @@ function resolveShowdown(state: TableState, now: number = Date.now()): void {
   }
 
   let prevLevel = 0;
+  let mainPotCaptured = false;
+  state.mainPotWinnerIds = [];
   for (const level of levels) {
     let sliceAmount = 0;
     let deadInSlice = 0;
@@ -1543,6 +1578,10 @@ function resolveShowdown(state: TableState, now: number = Date.now()): void {
       const extra = remainder > 0 ? 1 : 0;
       if (remainder > 0) remainder--;
       payouts.set(w.id, (payouts.get(w.id) ?? 0) + baseShare + extra);
+    }
+    if (!mainPotCaptured && orderedWinners.length > 0) {
+      state.mainPotWinnerIds = orderedWinners.map((w) => w.id);
+      mainPotCaptured = true;
     }
   }
 
@@ -1640,6 +1679,18 @@ export function sanitizeTableForPlayer(state: TableState, viewerId: string): Cli
         ? evaluateBestHand([...holeCards, ...state.communityCards])
         : null;
 
+    const squidCount = state.squidGame.config.enabled
+      ? (state.squidGame.playerSquids[p.id] ?? 0)
+      : undefined;
+    const squidWeightedUnits =
+      squidCount !== undefined
+        ? computeWeightedSquidUnits(
+            squidCount,
+            state.squidGame.config.multiplierRule,
+            state.squidGame.config.maxMultiplier
+          )
+        : undefined;
+
     return {
       id: p.id,
       name: p.name,
@@ -1664,6 +1715,7 @@ export function sanitizeTableForPlayer(state: TableState, viewerId: string): Cli
       equippedAchievement: p.equippedAchievement,
       winStreak: p.winStreak ?? 0,
       level: p.level ?? 1,
+      ...(squidCount !== undefined ? { squids: squidCount, squidWeightedUnits } : {}),
     };
   });
 
@@ -1729,5 +1781,6 @@ export function sanitizeTableForPlayer(state: TableState, viewerId: string): Cli
     },
     myAvailableActions: getAvailableActions(state, viewerId),
     myHandEvaluation,
+    squidGame: state.squidGame,
   };
 }
