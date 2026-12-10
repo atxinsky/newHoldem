@@ -775,7 +775,10 @@ export function PokerTable({
             <button
               type="button"
               data-testid="open-blind-settings-btn"
-              onClick={() => setBlindModalOpen(true)}
+              onClick={() => {
+                setSettingsInitialTab('blinds');
+                setBlindModalOpen(true);
+              }}
               title="查看或调整牌桌盲注与设置"
               className="touch-manipulation inline-flex items-center gap-1 font-mono-num text-[11px] sm:text-xs text-[#CBD3CF] hover:text-[#F0DFB3] transition-colors whitespace-nowrap shrink-0"
             >
@@ -1088,7 +1091,9 @@ export function PokerTable({
                         <span>{isBubble ? '⚠ 泡沫 · 🦑' : '🦑'}</span>
                         <span>
                           {sq.roundNumber > 0
-                            ? `R${sq.roundNumber} · 余${sq.remainingSquids}/${sq.totalSquidsInRound}`
+                            ? sq.remainingSquids <= 0 && !sq.config.autoRestartRound
+                              ? `R${sq.roundNumber} 已结 · 开新轮`
+                              : `R${sq.roundNumber} · 余${sq.remainingSquids}/${sq.totalSquidsInRound}`
                             : '鱿鱼待开轮'}
                         </span>
                         <span className="text-[10px] opacity-80">
@@ -1145,6 +1150,11 @@ export function PokerTable({
                     compact={compactOpponents}
                     canRemoveBot={canRemoveBots}
                     squidEnabled={sq.config.enabled}
+                    squidInRound={
+                      sq.roundNumber === 0 ||
+                      sq.remainingSquids <= 0 ||
+                      sq.activeParticipantIds.includes(opp.id)
+                    }
                     squidCount={opp.squids ?? sq.playerSquids[opp.id] ?? 0}
                     squidWeightedUnits={opp.squidWeightedUnits ?? 0}
                     squidIsBubble={sqBubble}
@@ -1275,6 +1285,59 @@ export function PokerTable({
               ))}
             </div>
           )}
+
+          {/* Showdown Squid Award / Mid-Round Exclusion Banner */}
+          {table.phase === 'showdown' &&
+            table.squidGame.config.enabled &&
+            table.squidGame.lastAwardedHandNumber === table.handNumber &&
+            table.squidGame.lastAwardedPlayerIds.length > 0 && (() => {
+              const sq = table.squidGame;
+              const awardedPlayers = sq.lastAwardedPlayerIds
+                .map((pid) => table.players.find((p) => p.id === pid))
+                .filter((p): p is ClientPlayerView => Boolean(p));
+              if (awardedPlayers.length === 0) return null;
+              return (
+                <div
+                  data-testid="squid-award-banner"
+                  className="pointer-events-auto flex flex-wrap items-center justify-center gap-2 rounded border border-[#D4A853]/50 bg-[#17130B]/95 px-3.5 py-1 text-xs text-[#F5E4B8] shadow-md animate-chip-impact"
+                >
+                  <span>🦑</span>
+                  {awardedPlayers.map((ap, idx) => {
+                    const cnt = ap.squids ?? sq.playerSquids[ap.id] ?? 1;
+                    const units = ap.squidWeightedUnits ?? cnt;
+                    return (
+                      <span key={ap.id} className="inline-flex items-center gap-1 font-mono-num">
+                        {idx > 0 && <span className="text-white/25">·</span>}
+                        <strong className="font-sans text-[#FFEBA8]">{ap.name}</strong>
+                        <span>第 {cnt} 只鱿鱼</span>
+                        {units > cnt && (
+                          <span className="text-[#F0C86E]">({units}×)</span>
+                        )}
+                      </span>
+                    );
+                  })}
+                  <span className="font-mono-num text-[11px] text-[#C8BEB0]">
+                    · 池余 {sq.remainingSquids}/{sq.totalSquidsInRound} 只
+                  </span>
+                </div>
+              );
+            })()}
+
+          {table.phase === 'showdown' &&
+            table.squidGame.config.enabled &&
+            table.squidGame.roundNumber > 0 &&
+            table.squidGame.remainingSquids > 0 &&
+            table.winners.length > 0 &&
+            table.squidGame.lastAwardedHandNumber !== table.handNumber &&
+            table.winners.some((w) => !table.squidGame.activeParticipantIds.includes(w.playerId)) && (
+              <div
+                data-testid="squid-excluded-winner-banner"
+                className="pointer-events-auto flex items-center gap-1.5 rounded border border-white/[0.14] bg-[#121619]/92 px-3 py-1 text-[11px] text-[#B8C2BD]"
+              >
+                <span>🦑</span>
+                <span>本手胜者为中途入座玩家，下轮起参与鱿鱼争夺</span>
+              </div>
+            )}
 
           {/* Squid Game Settlement / 7-2 Bonus Banner */}
           {table.phase === 'showdown' &&
@@ -1536,6 +1599,11 @@ export function PokerTable({
                 nudgeFx={nudgeFxMap[selfPlayer.id] ?? null}
                 isNewlyJoined={Boolean(newlyJoinedIds[selfPlayer.id])}
                 squidEnabled={sq.config.enabled}
+                squidInRound={
+                  sq.roundNumber === 0 ||
+                  sq.remainingSquids <= 0 ||
+                  sq.activeParticipantIds.includes(selfPlayer.id)
+                }
                 squidCount={selfPlayer.squids ?? sq.playerSquids[selfPlayer.id] ?? 0}
                 squidWeightedUnits={selfPlayer.squidWeightedUnits ?? 0}
                 squidIsBubble={sqBubble}

@@ -498,6 +498,24 @@ test('SQLite squid_settlements persists transactionally, enforces uniqueness ide
     assert.equal(loaded[0].zeroSumVerified, true);
     assert.equal(loaded[0].transfers.length, 1);
     assert.equal(loaded[0].configVersion, 2);
+
+    // Deadlock manual_settle settlement also persists transactionally and idempotently
+    const manualSettlement = {
+      ...settlement,
+      roundNumber: 2,
+      handNumber: 9,
+      timestamp: 1_750_000_009_000,
+      triggerReason: 'manual_settle' as const,
+      totalTransferred: 0,
+      loserIds: [] as string[],
+      transfers: [],
+    };
+    assert.equal(db.recordSquidSettlement('SQUID_DB', manualSettlement), true);
+    assert.equal(db.recordSquidSettlement('SQUID_DB', manualSettlement), false);
+    const loadedWithManual = db.getRoomSquidSettlements('SQUID_DB', 10);
+    assert.equal(loadedWithManual.length, 2);
+    assert.equal(loadedWithManual[0].triggerReason, 'manual_settle');
+    assert.equal(loadedWithManual[0].handNumber, 9);
   } finally {
     db.close();
   }

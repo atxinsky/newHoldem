@@ -320,16 +320,16 @@ export default function App() {
         teardownZombieSocket(ws, "Heartbeat pong timeout");
         return;
       }
-      try {
-        ws.send(JSON.stringify({ type: "ping" } satisfies ClientWsMessage));
-      } catch {
-        teardownZombieSocket(ws, "Heartbeat ping send failed");
-        return;
-      }
       pongTimeoutTimer = window.setTimeout(() => {
         pongTimeoutTimer = null;
         teardownZombieSocket(ws, "Heartbeat pong timeout");
       }, PONG_TIMEOUT_MS);
+      try {
+        ws.send(JSON.stringify({ type: "ping" } satisfies ClientWsMessage));
+      } catch {
+        clearPongTimeout();
+        teardownZombieSocket(ws, "Heartbeat ping send failed");
+      }
     };
 
     const connect = () => {

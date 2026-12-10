@@ -226,6 +226,10 @@ export interface SquidGameState {
   remainingSquids: number;
   playerSquids: Record<string, number>;
   activeParticipantIds: string[];
+  /** Participant count when the current round opened (or was re-rostered before any award).
+   * The single-zero settlement trigger keys off this so a round started 3-handed keeps
+   * settling on single-zero even after mid-round attrition drops it to 2 players. */
+  roundStartParticipantCount: number;
   lastAwardedPlayerIds: string[];
   lastAwardedHandNumber: number;
   lastProcessedHandNumber: number;

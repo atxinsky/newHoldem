@@ -517,3 +517,275 @@ test('200-trial randomized Squid Game property invariants hold (zero-sum, intege
     assert.deepEqual(r1.settlement?.transfers, r2.settlement?.transfers, `Trial ${trial}: non-deterministic`);
   }
 });
+
+test('heads-up progressive lets both players collect multiple squids while standup settles after 1 hand', () => {
+  const huProg = createTableState('HU_PROG', 10, 20, 4000, 30, true, {
+    enabled: true,
+    mode: 'progressive',
+    bountyPerSquid: 40,
+    squidCountPreset: 'n_plus_3',
+    multiplierRule: 'double',
+    endOnSingleZero: true,
+    autoRestartRound: true,
+  });
+  addPlayerToTable(huProg, { id: 'p0', name: 'Hero', chips: 4000 });
+  addPlayerToTable(huProg, { id: 'p1', name: 'Bot', chips: 4000 });
+
+  playFoldHandToWinner(huProg, 'p0', 1000);
+  assert.equal(huProg.squidGame.roundNumber, 1);
+  assert.equal(huProg.squidGame.playerSquids['p0'], 1);
+  assert.equal(
+    huProg.squidGame.lastSettlement,
+    null,
+    '2-player progressive mode must not prematurely settle after hand 1'
+  );
+  assert.equal(huProg.squidGame.remainingSquids, 4); // (2 + 3) - 1
+
+  playFoldHandToWinner(huProg, 'p0', 2000);
+  assert.equal(huProg.squidGame.roundNumber, 1);
+  assert.equal(huProg.squidGame.playerSquids['p0'], 2);
+  assert.equal(huProg.squidGame.remainingSquids, 3);
+
+  // Standup 2-player DOES settle after hand 1
+  const huStandup = createTableState('HU_STANDUP', 10, 20, 4000, 30, true, {
+    enabled: true,
+    mode: 'standup',
+    bountyPerSquid: 40,
+  });
+  addPlayerToTable(huStandup, { id: 'p0', name: 'Hero', chips: 4000 });
+  addPlayerToTable(huStandup, { id: 'p1', name: 'Bot', chips: 4000 });
+  playFoldHandToWinner(huStandup, 'p0', 3000);
+  assert.ok(huStandup.squidGame.lastSettlement);
+  assert.equal(huStandup.squidGame.remainingSquids, 0);
+});
+
+test('resetCurrentRound and disable/re-enable start new round even with autoRestartRound=false and prepend logs newest-first', () => {
+  const table = createTableState('RESET_NO_AUTO', 10, 20, 4000, 30, true, {
+    enabled: true,
+    mode: 'classic',
+    bountyPerSquid: 50,
+    squidCountPreset: 'custom',
+    customSquidCount: 2,
+    autoRestartRound: false,
+  });
+  addPlayerToTable(table, { id: 'p0', name: 'P0', chips: 4000 });
+  addPlayerToTable(table, { id: 'p1', name: 'P1', chips: 4000 });
+  addPlayerToTable(table, { id: 'p2', name: 'P2', chips: 4000 });
+
+  playFoldHandToWinner(table, 'p0', 1000);
+  assert.ok(table.actionLog[0]?.includes('🦑'), 'Latest Squid log must be at actionLog[0]');
+
+  // Reset round explicitly when autoRestartRound === false
+  updateTableSquidConfig(table, { bountyPerSquid: 80 }, { resetCurrentRound: true });
+  playFoldHandToWinner(table, 'p1', 2000);
+  assert.equal(table.squidGame.roundNumber, 2);
+  assert.equal(table.squidGame.playerSquids['p1'], 1);
+
+  // Disable then re-enable with autoRestartRound=false -> must open Round 3
+  updateTableSquidConfig(table, { enabled: false }, { resetCurrentRound: false });
+  updateTableSquidConfig(table, { enabled: true, autoRestartRound: false }, { resetCurrentRound: false });
+  playFoldHandToWinner(table, 'p2', 3000);
+  assert.equal(table.squidGame.roundNumber, 3);
+  assert.equal(table.squidGame.playerSquids['p2'], 1);
+});
+
+test('zero-awarded-yet round enrolls newly seated player cleanly while preserving T-08 after first award', () => {
+  const table = createTableState('SQUID_ZERO_ENROLL', 10, 20, 4000, 30, true, {
+    enabled: true,
+    mode: 'classic',
+    bountyPerSquid: 40,
+    squidCountPreset: 'n_plus_1',
+    splitPotRule: 'none',
+  });
+  addPlayerToTable(table, { id: 'p0', name: 'P0', chips: 4000 });
+  addPlayerToTable(table, { id: 'p1', name: 'P1', chips: 4000 });
+
+  // Hand 1 starts Round 1 (2 participants -> pool 3), split main pot with 'none' awards 0 squids
+  startNewHand(table, () => 0.4, 1000);
+  table.winners = [
+    { playerId: 'p0', playerName: 'P0', amount: 20, handName: '高牌', bestCards: [], netChange: 0 },
+    { playerId: 'p1', playerName: 'P1', amount: 20, handName: '高牌', bestCards: [], netChange: 0 },
+  ];
+  applySquidAfterHand(table, 1100);
+  assert.equal(table.squidGame.remainingSquids, 3);
+
+  // p2 joins while 0 squids have been awarded yet -> Hand 2 enrolls p2 automatically!
+  addPlayerToTable(table, { id: 'p2', name: 'P2', chips: 4000 });
+  playFoldHandToWinner(table, 'p2', 2000);
+  assert.equal(table.squidGame.activeParticipantIds.includes('p2'), true);
+  assert.equal(table.squidGame.playerSquids['p2'], 1);
+});
+
+test('in-progress round with earned squids is never wiped when active in-hand participants drop below 2', () => {
+  const table = createTableState('SQUID_KEEP', 10, 20, 4000, 30, true, {
+    enabled: true,
+    mode: 'progressive',
+    bountyPerSquid: 40,
+    squidCountPreset: 'n_plus_3',
+    multiplierRule: 'flat',
+    endOnSingleZero: false,
+    autoRestartRound: true,
+  });
+  addPlayerToTable(table, { id: 'p0', name: 'P0', chips: 4000 });
+  addPlayerToTable(table, { id: 'p1', name: 'P1', chips: 4000 });
+  addPlayerToTable(table, { id: 'p2', name: 'P2', chips: 4000 });
+
+  playFoldHandToWinner(table, 'p0', 1000);
+  assert.equal(table.squidGame.roundNumber, 1);
+  assert.equal(table.squidGame.playerSquids['p0'], 1);
+  const poolAfterHand1 = table.squidGame.remainingSquids;
+
+  // p1 and p2 bust to 0 chips but stay seated; p3 joins mid-round.
+  table.players.find((p) => p.id === 'p1')!.chips = 0;
+  table.players.find((p) => p.id === 'p2')!.chips = 0;
+  addPlayerToTable(table, { id: 'p3', name: 'P3', chips: 4000 });
+
+  // Next hand: only p0 (active) + p3 (mid-round joiner) are dealt in, so
+  // activeInHandCount < 2 — but p0's earned squid must NOT be wiped without
+  // settlement. The round persists (it can still finish via pool exhaustion).
+  const started = startNewHand(table, () => 0.4, 2000);
+  assert.equal(started.ok, true);
+  assert.equal(table.squidGame.roundNumber, 1, 'round with earned squids must not restart');
+  assert.equal(table.squidGame.playerSquids['p0'], 1, 'earned squid must survive on the books');
+  assert.equal(table.squidGame.remainingSquids, poolAfterHand1);
+  assert.equal(
+    table.squidGame.activeParticipantIds.includes('p3'),
+    false,
+    'mid-round joiner still waits for the next round (T-08)'
+  );
+});
+
+test('unplayable round with zero squids earned still auto-restarts cleanly', () => {
+  const table = createTableState('SQUID_WIPE_OK', 10, 20, 4000, 30, true, {
+    enabled: true,
+    mode: 'classic',
+    bountyPerSquid: 40,
+    squidCountPreset: 'n_plus_1',
+    splitPotRule: 'none',
+  });
+  addPlayerToTable(table, { id: 'p0', name: 'P0', chips: 4000 });
+  addPlayerToTable(table, { id: 'p1', name: 'P1', chips: 4000 });
+
+  // Hand 1 opens Round 1; split main pot with rule 'none' awards 0 squids.
+  startNewHand(table, () => 0.4, 1000);
+  table.winners = [
+    { playerId: 'p0', playerName: 'P0', amount: 20, handName: '高牌', bestCards: [], netChange: 0 },
+    { playerId: 'p1', playerName: 'P1', amount: 20, handName: '高牌', bestCards: [], netChange: 0 },
+  ];
+  applySquidAfterHand(table, 1100);
+  assert.equal(table.squidGame.roundNumber, 1);
+  assert.equal(table.squidGame.remainingSquids, table.squidGame.totalSquidsInRound);
+
+  // Both participants bust and two fresh players take over: with nothing earned,
+  // restarting is value-safe and keeps the table playable.
+  table.players.find((p) => p.id === 'p0')!.chips = 0;
+  table.players.find((p) => p.id === 'p1')!.chips = 0;
+  addPlayerToTable(table, { id: 'p2', name: 'P2', chips: 4000 });
+  addPlayerToTable(table, { id: 'p3', name: 'P3', chips: 4000 });
+
+  const started = startNewHand(table, () => 0.4, 2000);
+  assert.equal(started.ok, true);
+  assert.equal(table.squidGame.roundNumber, 2, 'nothing earned -> safe auto-restart');
+  assert.deepEqual([...table.squidGame.activeParticipantIds].sort(), ['p2', 'p3']);
+  assert.equal(table.squidGame.roundStartParticipantCount, 2);
+});
+
+test('round opened 3-handed keeps single-zero settlement after mid-round attrition to 2 players', () => {
+  const table = createTableState('SQUID_ATTRITION', 10, 20, 4000, 30, true, {
+    enabled: true,
+    mode: 'progressive',
+    bountyPerSquid: 40,
+    squidCountPreset: 'n_plus_1',
+    multiplierRule: 'flat',
+    endOnSingleZero: true,
+    autoRestartRound: false,
+  });
+  addPlayerToTable(table, { id: 'p0', name: 'P0', chips: 4000 });
+  addPlayerToTable(table, { id: 'p1', name: 'P1', chips: 4000 });
+  addPlayerToTable(table, { id: 'p2', name: 'P2', chips: 4000 });
+
+  playFoldHandToWinner(table, 'p0', 1000);
+  assert.equal(table.squidGame.roundStartParticipantCount, 3);
+  assert.equal(table.squidGame.playerSquids['p0'], 1);
+  assert.equal(table.squidGame.lastSettlement, null, 'two zero players -> no single-zero yet');
+
+  // p2 leaves mid-round (0 squids -> leave-forfeit settles against p0 first).
+  removePlayerFromTable(table, 'p2');
+  const leaveSettlement = table.squidGame.lastSettlement as SquidSettlementRecord | null;
+  assert.equal(leaveSettlement?.triggerReason, 'player_leave');
+
+  // Only p0 and p1 remain, but the round STARTED 3-handed: p0 winning again
+  // leaves exactly one zero player and must settle via single_zero.
+  playFoldHandToWinner(table, 'p0', 2000);
+  const settlement = table.squidGame.lastSettlement as SquidSettlementRecord | null;
+  assert.ok(settlement, 'degraded 3->2 round must still settle on single zero');
+  assert.equal(settlement!.triggerReason, 'single_zero');
+  assert.equal(settlement!.handNumber, 2);
+  assert.deepEqual(settlement!.loserIds, ['p1']);
+  assert.equal(settlement!.zeroSumVerified, true);
+});
+
+test('deadlocked earned round (standup safe survivor vs newcomers) settles zero-sum and restarts next round', () => {
+  const table = createTableState('SQUID_DEADLOCK_SETTLE', 10, 20, 4000, 30, true, {
+    enabled: true,
+    mode: 'standup',
+    bountyPerSquid: 40,
+    autoRestartRound: true,
+  });
+  addPlayerToTable(table, { id: 'p0', name: 'P0', chips: 4000 });
+  addPlayerToTable(table, { id: 'p1', name: 'P1', chips: 4000 });
+  addPlayerToTable(table, { id: 'p2', name: 'P2', chips: 4000 });
+
+  // Hand 1: p0 earns 1 squid in standup (can hold max 1)
+  playFoldHandToWinner(table, 'p0', 1000);
+  assert.equal(table.squidGame.playerSquids['p0'], 1);
+  assert.equal(table.squidGame.remainingSquids, 1);
+
+  // p1 and p2 bust out (0 chips), newcomers p3 & p4 join -> now p0 is the only
+  // original participant in-hand and is already capped at 1 squid, so nobody can earn another.
+  table.players.find((p) => p.id === 'p1')!.chips = 0;
+  table.players.find((p) => p.id === 'p2')!.chips = 0;
+  addPlayerToTable(table, { id: 'p3', name: 'P3', chips: 4000 });
+  addPlayerToTable(table, { id: 'p4', name: 'P4', chips: 4000 });
+
+  const started = startNewHand(table, () => 0.4, 2000);
+  assert.equal(started.ok, true);
+  assert.equal(table.squidGame.settledRoundNumbers.includes(1), true);
+  assert.equal(table.squidGame.lastSettlement?.triggerReason, 'manual_settle');
+  assert.equal(table.squidGame.lastSettlement?.zeroSumVerified, true);
+  assert.equal(table.squidGame.roundNumber, 2, 'Round 2 must open cleanly after deadlock settlement');
+  assert.deepEqual([...table.squidGame.activeParticipantIds].sort(), ['p0', 'p3', 'p4']);
+});
+
+test('simulateSquidSettlementPreview honors roundStartParticipantCount when 3-handed round drops to 2', () => {
+  const cfg = {
+    enabled: true,
+    mode: 'progressive' as const,
+    bountyPerSquid: 50,
+    squidCountPreset: 'n_plus_1' as const,
+    customSquidCount: 4,
+    multiplierRule: 'flat' as const,
+    maxMultiplier: 8,
+    endOnSingleZero: true,
+    autoRestartRound: true,
+    splitPotRule: 'main_winner' as const,
+    allowMultiplePerPlayer: true,
+    sevenTwoBonus: 0,
+  };
+  const twoRemaining = [
+    { id: 'p0', name: 'P0', chips: 4000, seatIndex: 0 },
+    { id: 'p1', name: 'P1', chips: 4000, seatIndex: 1 },
+  ];
+  const previewDegraded = simulateSquidSettlementPreview({
+    config: cfg,
+    players: twoRemaining,
+    roundStartParticipantCount: 3,
+  });
+  const previewTrueHu = simulateSquidSettlementPreview({
+    config: cfg,
+    players: twoRemaining,
+    roundStartParticipantCount: 2,
+  });
+  assert.equal(previewDegraded.triggerReason, 'single_zero');
+  assert.equal(previewTrueHu.triggerReason, 'pool_exhausted');
+});

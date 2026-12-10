@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useState } from 'react';
+import { useEffect, useMemo, useRef, useState } from 'react';
 import { X } from 'lucide-react';
 import { sanitizeSquidConfig } from '../shared/squidGame';
 import type {
@@ -154,6 +154,7 @@ export function BlindSettingsModal({
   );
   const [ledgerExpanded, setLedgerExpanded] = useState(true);
   const [error, setError] = useState<string | null>(null);
+  const wasOpenRef = useRef(false);
 
   // Bot chat & companion settings state (moved cleanly out of TableChatPanel)
   const [botEnabledDraft, setBotEnabledDraft] = useState(botChatStatus.enabled);
@@ -165,7 +166,9 @@ export function BlindSettingsModal({
   } | null>(null);
 
   useEffect(() => {
-    if (!open) return;
+    const wasOpen = wasOpenRef.current;
+    wasOpenRef.current = open;
+    if (!open || wasOpen) return;
     setActiveTab(initialTab);
     setSbInput(String(table.pendingBlinds?.smallBlind ?? table.smallBlind));
     setBbInput(String(table.pendingBlinds?.bigBlind ?? table.bigBlind));
@@ -737,7 +740,9 @@ export function BlindSettingsModal({
                               ? '剩1人0鱿鱼'
                               : rec.triggerReason === 'player_leave'
                                 ? '中途离桌结清'
-                                : '鱿鱼池分完'}
+                                : rec.triggerReason === 'manual_settle'
+                                  ? '轮次终止结清'
+                                  : '鱿鱼池分完'}
                           </span>
                           <span className="font-mono-num text-[10px] text-[#6EE7B7]">
                             v{rec.configVersion} · {rec.zeroSumVerified ? '零和校验 ✓' : '异常'}

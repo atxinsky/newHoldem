@@ -185,6 +185,7 @@ export function createInitialSquidState(
     remainingSquids: 0,
     playerSquids: {},
     activeParticipantIds: [],
+    roundStartParticipantCount: 0,
     lastAwardedPlayerIds: [],
     lastAwardedHandNumber: 0,
     lastProcessedHandNumber: 0,
@@ -256,9 +257,9 @@ export function computeRoundSquidPool(
 }
 
 function appendSquidLog(state: TableState, message: string): void {
-  state.actionLog.push(message);
-  if (state.actionLog.length > 100) {
-    state.actionLog.shift();
+  state.actionLog.unshift(message);
+  if (state.actionLog.length > 24) {
+    state.actionLog.length = 24;
   }
 }
 
@@ -475,11 +476,13 @@ function startNewSquidRound(state: TableState, participants: TablePlayer[]): voi
     sq.totalSquidsInRound = 0;
     sq.playerSquids = {};
     sq.activeParticipantIds = [];
+    sq.roundStartParticipantCount = 0;
     return;
   }
 
   sq.roundNumber += 1;
   sq.activeParticipantIds = participants.map((p) => p.id);
+  sq.roundStartParticipantCount = participants.length;
   sq.playerSquids = {};
   for (const p of participants) {
     sq.playerSquids[p.id] = 0;
@@ -557,6 +560,7 @@ export function updateTableSquidConfig(
     sq.remainingSquids = 0;
     sq.playerSquids = {};
     sq.activeParticipantIds = [];
+    sq.roundStartParticipantCount = 0;
     appendSquidLog(state, '🦑 本桌已关闭鱿鱼游戏模式');
     return { ok: true };
   }
@@ -566,6 +570,7 @@ export function updateTableSquidConfig(
     sq.remainingSquids = 0;
     sq.playerSquids = {};
     sq.activeParticipantIds = [];
+    sq.roundStartParticipantCount = 0;
     appendSquidLog(
       state,
       `🦑 鱿鱼局新规则已生效（v${sq.configVersion} · 单价 ${nextConfig.bountyPerSquid}），下一手发牌自动开轮`
@@ -612,6 +617,7 @@ export function syncSquidRoundOnHandStart(state: TableState): void {
     sq.remainingSquids = 0;
     sq.playerSquids = {};
     sq.activeParticipantIds = [];
+    sq.roundStartParticipantCount = 0;
   }
 
   if (!sq.config.enabled) {
@@ -619,11 +625,148 @@ export function syncSquidRoundOnHandStart(state: TableState): void {
     return;
   }
 
+  const roundAlreadySettled =
+    sq.roundNumber > 0 &&
+    sq.remainingSquids <= 0 &&
+    sq.settledRoundNumbers.includes(sq.roundNumber);
+  const roundWasCleared =
+    sq.roundNumber === 0 ||
+    sq.totalSquidsInRound === 0 ||
+    sq.activeParticipantIds.length < 2;
+  const noSquidsEarnedYet = Object.values(sq.playerSquids).every((cnt) => cnt === 0);
+  const singleCap = sq.config.mode === 'standup' || !sq.config.allowMultiplePerPlayer;
+  const canAnyInHandEarnSquid = participants.some(
+    (p) =>
+      sq.activeParticipantIds.includes(p.id) &&
+      (!singleCap || (sq.playerSquids[p.id] ?? 0) < 1)
+  );
+
+  // If the current round already has earned squids but literally no in-hand player
+  // can earn another squid (e.g. all original participants busted leaving newcomers,
+  // or standup mode with 1 safe participant + newcomers), settle zero-sum first so
+  // the round neither wipes earned value silently nor deadlocks forever.
+  if (
+    !roundAlreadySettled &&
+    !roundWasCleared &&
+    sq.remainingSquids > 0 &&
+    !noSquidsEarnedYet &&
+    !canAnyInHandEarnSquid &&
+    !sq.settledRoundNumbers.includes(sq.roundNumber)
+  ) {
+    const participantsNow = state.players.filter((p) =>
+      sq.activeParticipantIds.includes(p.id)
+    );
+    const zeroPlayers = participantsNow.filter((p) => (sq.playerSquids[p.id] ?? 0) === 0);
+    const receivers = participantsNow.filter((p) => (sq.playerSquids[p.id] ?? 0) > 0);
+    const cfg = sq.config;
+    const transferResult =
+      zeroPlayers.length > 0 && receivers.length > 0
+        ? computeProRataZeroSumTransfers({
+            payers: zeroPlayers,
+            receivers,
+            squidCounts: sq.playerSquids,
+            config: cfg,
+            dealerSeatIndex: state.dealerSeatIndex,
+            allSeats: state.players,
+            kind: 'squid',
+          })
+        : {
+            transfers: [],
+            netByPlayerId: new Map<string, number>(),
+            cappedPayers: new Set<string>(),
+            totalTransferred: 0,
+            zeroSumVerified: true,
+          };
+
+    for (const [pid, delta] of transferResult.netByPlayerId.entries()) {
+      const player = state.players.find((p) => p.id === pid);
+      if (player && delta !== 0) {
+        player.chips = Math.max(0, player.chips + delta);
+      }
+      if (state.playerStats[pid] && delta !== 0) {
+        state.playerStats[pid].sessionNetChips =
+          (state.playerStats[pid].sessionNetChips ?? 0) + delta;
+      }
+    }
+
+    const details: SquidPlayerPayoutDetail[] = participantsNow
+      .map((p) => {
+        const cnt = sq.playerSquids[p.id] ?? 0;
+        return {
+          playerId: p.id,
+          playerName: p.name,
+          squids: cnt,
+          weightedUnits: computeWeightedSquidUnits(cnt, cfg.multiplierRule, cfg.maxMultiplier),
+          netChange: transferResult.netByPlayerId.get(p.id) ?? 0,
+          isLoser: zeroPlayers.length > 0 && cnt === 0,
+          cappedByStack: transferResult.cappedPayers.has(p.id) || undefined,
+        };
+      })
+      .sort((a, b) => b.netChange - a.netChange);
+
+    const deadlockSettlement: SquidSettlementRecord = {
+      roundNumber: sq.roundNumber,
+      handNumber: state.handNumber,
+      timestamp: Date.now(),
+      configVersion: sq.configVersion,
+      triggerReason: 'manual_settle',
+      bountyPerSquid: cfg.bountyPerSquid,
+      mode: cfg.mode,
+      multiplierRule: cfg.multiplierRule,
+      totalTransferred: transferResult.totalTransferred,
+      loserIds: zeroPlayers.map((p) => p.id),
+      details,
+      transfers: transferResult.transfers,
+      zeroSumVerified: transferResult.zeroSumVerified,
+    };
+    sq.remainingSquids = 0;
+    sq.settledRoundNumbers = [...sq.settledRoundNumbers, sq.roundNumber].slice(-50);
+    pushSettlementHistory(sq, deadlockSettlement);
+    appendSquidLog(
+      state,
+      `🦑 第 ${sq.roundNumber} 轮无有效参赛者可继续争夺鱿鱼，已按当前持仓零和结清`
+    );
+  }
+
+  const roundAlreadySettledNow =
+    sq.roundNumber > 0 &&
+    sq.remainingSquids <= 0 &&
+    sq.settledRoundNumbers.includes(sq.roundNumber);
+  const activeInHandCount = participants.filter((p) =>
+    sq.activeParticipantIds.includes(p.id)
+  ).length;
+  const roundBecameUnplayable =
+    !roundAlreadySettledNow &&
+    sq.remainingSquids > 0 &&
+    activeInHandCount < 2 &&
+    noSquidsEarnedYet;
   const needsNewRound =
-    sq.roundNumber === 0 || (sq.remainingSquids <= 0 && sq.config.autoRestartRound);
+    roundWasCleared ||
+    roundBecameUnplayable ||
+    (roundAlreadySettledNow && sq.config.autoRestartRound);
 
   if (needsNewRound) {
     startNewSquidRound(state, participants);
+  } else if (
+    !roundAlreadySettledNow &&
+    sq.remainingSquids > 0 &&
+    sq.remainingSquids === sq.totalSquidsInRound &&
+    noSquidsEarnedYet
+  ) {
+    let addedAny = false;
+    for (const p of participants) {
+      if (!sq.activeParticipantIds.includes(p.id)) {
+        sq.activeParticipantIds.push(p.id);
+        sq.playerSquids[p.id] = 0;
+        addedAny = true;
+      }
+    }
+    if (addedAny) {
+      sq.roundStartParticipantCount = sq.activeParticipantIds.length;
+      const nextPool = computeRoundSquidPool(sq.config, sq.activeParticipantIds.length);
+      sq.totalSquidsInRound = nextPool;
+      sq.remainingSquids = nextPool;
+    }
   }
 
   // Freeze immutable config snapshot for the entire duration of this hand (F-01)
@@ -808,6 +951,30 @@ export function applySquidAfterHand(
         `🦑 ${w.playerName} 收获第 ${nextCount} 只鱿鱼（折算 ${units}× · 池余 ${sq.remainingSquids} 只）`
       );
     }
+
+    if (awardedPlayerIds.length === 0) {
+      if (recipients.length === 0) {
+        const excludedWinners = state.winners.filter(
+          (w) => mainIds.includes(w.playerId) && !eligibleSet.has(w.playerId)
+        );
+        if (excludedWinners.length > 0) {
+          appendSquidLog(
+            state,
+            `🦑 ${excludedWinners.map((w) => w.playerName).join('、')} 本轮中途入座，下轮起参与鱿鱼争夺`
+          );
+        } else if (mainIds.length > 1 && cfg.splitPotRule === 'none') {
+          appendSquidLog(
+            state,
+            `🦑 主池平分（规则设为平分不发），池余 ${sq.remainingSquids} 只`
+          );
+        }
+      } else if (singleCap) {
+        appendSquidLog(
+          state,
+          `🦑 ${recipients.map((w) => w.playerName).join('、')} 已安全上岸（当前模式每人限 1 只），池余 ${sq.remainingSquids} 只`
+        );
+      }
+    }
   }
 
   sq.lastAwardedPlayerIds = awardedPlayerIds;
@@ -824,7 +991,10 @@ export function applySquidAfterHand(
   if (sq.remainingSquids <= 0) {
     triggerReason = 'pool_exhausted';
   } else if (
-    (cfg.mode === 'standup' || cfg.endOnSingleZero) &&
+    // Heads-up exception keys off the round's STARTING roster, not the current
+    // seated count: a round opened 3-handed keeps its single-zero trigger even
+    // after mid-round attrition drops participantsNow to 2.
+    (cfg.mode === 'standup' || (cfg.endOnSingleZero && sq.roundStartParticipantCount >= 3)) &&
     participantsNow.length >= 2 &&
     zeroPlayers.length === 1
   ) {
@@ -1065,6 +1235,7 @@ export function simulateSquidSettlementPreview(params: {
   config: SquidGameConfig;
   players: SettlementParticipantLike[];
   currentSquids?: Record<string, number>;
+  roundStartParticipantCount?: number;
   dealerSeatIndex?: number;
   configVersion?: number;
   roundNumber?: number;
@@ -1073,19 +1244,30 @@ export function simulateSquidSettlementPreview(params: {
     config,
     players,
     currentSquids,
+    roundStartParticipantCount,
     dealerSeatIndex = 0,
     configVersion = 1,
     roundNumber = 1,
   } = params;
 
   const sorted = [...players].sort((a, b) => a.seatIndex - b.seatIndex);
+  const effectiveStartCount =
+    typeof roundStartParticipantCount === 'number' && roundStartParticipantCount >= 2
+      ? Math.floor(roundStartParticipantCount)
+      : sorted.length;
+  // Mirror the engine's settlement trigger (applySquidAfterHand): heads-up rounds
+  // (2 or fewer at round start) with non-standup modes only settle on pool exhaustion.
+  const previewTriggerReason: SquidSettlementRecord['triggerReason'] =
+    config.mode === 'standup' || (config.endOnSingleZero && effectiveStartCount >= 3)
+      ? 'single_zero'
+      : 'pool_exhausted';
   if (sorted.length < 2) {
     return {
       roundNumber,
       handNumber: 0,
       timestamp: 0,
       configVersion,
-      triggerReason: 'single_zero',
+      triggerReason: previewTriggerReason,
       bountyPerSquid: config.bountyPerSquid,
       mode: config.mode,
       multiplierRule: config.multiplierRule,
@@ -1167,7 +1349,7 @@ export function simulateSquidSettlementPreview(params: {
     handNumber: 0,
     timestamp: 0,
     configVersion,
-    triggerReason: 'single_zero',
+    triggerReason: previewTriggerReason,
     bountyPerSquid: config.bountyPerSquid,
     mode: config.mode,
     multiplierRule: config.multiplierRule,

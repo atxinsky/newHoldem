@@ -1100,7 +1100,7 @@ function broadcastRoomState(ctx: RoomContext): void {
     state.phase === "showdown" &&
     state.autoNextHandEnabled &&
     !state.nextHandAt &&
-    state.players.some((p) => !p.isBot && p.connected) &&
+    state.players.some((p) => !p.isBot && p.connected && p.chips > 0) &&
     state.players.filter((p) => p.chips > 0 || p.isBot).length >= 2
   ) {
     state.nextHandAt = Date.now() + AUTO_NEXT_HAND_DELAY_MS;
@@ -1158,7 +1158,9 @@ function scheduleAutoNextHandIfNeeded(ctx: RoomContext): void {
   if (state.phase !== "showdown" || !state.autoNextHandEnabled) {
     return;
   }
-  const hasHuman = state.players.some((p) => !p.isBot && p.connected);
+  const hasHuman = state.players.some(
+    (p) => !p.isBot && p.connected && p.chips > 0,
+  );
   if (!hasHuman) return;
 
   const potentialNextHandPlayers = state.players.filter(
@@ -1179,9 +1181,7 @@ function scheduleAutoNextHandIfNeeded(ctx: RoomContext): void {
     autoRebuyBustedBots(state);
     if (!canStartHand(state)) return;
     ctx.departedContributors = [];
-    const started = startNewHand(state, cryptoRng, Date.now(), {
-      stepAllIn: true,
-    });
+    const started = startNewHandAndPersistSquid(ctx);
     if (started.ok) {
       broadcastRoomState(ctx);
       broadcastRoomsList();
@@ -1309,6 +1309,23 @@ function rememberDepartedPlayerChips(ctx: RoomContext, playerId: string): void {
   }
 }
 
+function persistNewestSquidSettlementIfTrigger(
+  ctx: RoomContext,
+  beforeLen: number,
+  beforeTopTs: number,
+  triggerReason: "player_leave" | "manual_settle",
+): void {
+  const newest = ctx.state.squidGame.settlementHistory[0];
+  if (
+    newest &&
+    newest.triggerReason === triggerReason &&
+    (ctx.state.squidGame.settlementHistory.length > beforeLen ||
+      newest.timestamp !== beforeTopTs)
+  ) {
+    sharedDb.recordSquidSettlement(ctx.state.roomId, newest);
+  }
+}
+
 function removePlayerAndPersistSquidLeave(
   ctx: RoomContext,
   playerId: string,
@@ -1316,15 +1333,20 @@ function removePlayerAndPersistSquidLeave(
   const beforeLen = ctx.state.squidGame.settlementHistory.length;
   const beforeTopTs = ctx.state.squidGame.settlementHistory[0]?.timestamp ?? 0;
   removePlayerFromTable(ctx.state, playerId);
-  const newest = ctx.state.squidGame.settlementHistory[0];
-  if (
-    newest &&
-    newest.triggerReason === "player_leave" &&
-    (ctx.state.squidGame.settlementHistory.length > beforeLen ||
-      newest.timestamp !== beforeTopTs)
-  ) {
-    sharedDb.recordSquidSettlement(ctx.state.roomId, newest);
+  persistNewestSquidSettlementIfTrigger(ctx, beforeLen, beforeTopTs, "player_leave");
+}
+
+function startNewHandAndPersistSquid(
+  ctx: RoomContext,
+  now: number = Date.now(),
+): { ok: boolean; error?: string } {
+  const beforeLen = ctx.state.squidGame.settlementHistory.length;
+  const beforeTopTs = ctx.state.squidGame.settlementHistory[0]?.timestamp ?? 0;
+  const started = startNewHand(ctx.state, cryptoRng, now, { stepAllIn: true });
+  if (started.ok) {
+    persistNewestSquidSettlementIfTrigger(ctx, beforeLen, beforeTopTs, "manual_settle");
   }
+  return started;
 }
 
 function cleanupPlayerFromCurrentRoom(
@@ -1384,7 +1406,7 @@ function cleanupPlayerFromCurrentRoom(
         broadcastRoomState(ctx);
         broadcastRoomsList();
       }
-    }, 15_000),
+    }, 60_000),
   );
 }
 
@@ -2535,9 +2557,7 @@ async function startServer() {
             return;
           }
           ctx.departedContributors = [];
-          const started = startNewHand(ctx.state, cryptoRng, Date.now(), {
-            stepAllIn: true,
-          });
+          const started = startNewHandAndPersistSquid(ctx);
           if (!started.ok) {
             sendJson(ws, {
               type: "error",
@@ -2659,11 +2679,14 @@ async function startServer() {
         if (msg.type === "toggle_auto_next") {
           ctx.state.autoNextHandEnabled = Boolean(msg.enabled);
           if (ctx.state.phase === "showdown") {
+            const hasFundedHuman = ctx.state.players.some(
+              (p) => !p.isBot && p.connected && p.chips > 0,
+            );
             const potentialCount = ctx.state.players.filter(
               (p) => p.chips > 0 || p.isBot,
             ).length;
             ctx.state.nextHandAt =
-              ctx.state.autoNextHandEnabled && potentialCount >= 2
+              ctx.state.autoNextHandEnabled && hasFundedHuman && potentialCount >= 2
                 ? Date.now() + AUTO_NEXT_HAND_DELAY_MS
                 : null;
           }

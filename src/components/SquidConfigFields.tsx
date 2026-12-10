@@ -56,7 +56,11 @@ const SPLIT_POT_OPTIONS: Array<{ value: SquidSplitPotRule; label: string }> = [
   { value: 'none', label: '平分不发' },
 ];
 
-function buildNaturalRuleSummary(value: SquidGameConfig, playerCount: number): string {
+function buildNaturalRuleSummary(
+  value: SquidGameConfig,
+  playerCount: number,
+  effectiveStartCount: number = playerCount
+): string {
   const pool = computeRoundSquidPool(value, playerCount);
   const multDesc =
     value.mode === 'standup' || value.multiplierRule === 'flat'
@@ -65,9 +69,13 @@ function buildNaturalRuleSummary(value: SquidGameConfig, playerCount: number): s
         ? `第 1/2/3 只按 1×/2×/3× 阶梯递增（单只封顶 ${value.maxMultiplier}×）`
         : `第 1/2/3 只按 1×/2×/4× 翻倍递增（单只封顶 ${value.maxMultiplier}×）`;
   const triggerDesc =
-    value.mode === 'standup' || value.endOnSingleZero
+    value.mode === 'standup'
       ? '仅剩 1 人 0 鱿鱼或池空时结算'
-      : '池空时统一结算';
+      : effectiveStartCount === 2
+        ? '双人开局仅在池空时统一结算'
+        : value.endOnSingleZero
+          ? '仅剩 1 人 0 鱿鱼或池空时结算'
+          : '池空时统一结算';
   const sevenTwoDesc =
     value.sevenTwoBonus > 0 ? `；用 7-2 独赢主池另收每人 ${value.sevenTwoBonus} 彩头` : '';
   return `当前 ${playerCount} 人局每轮 ${pool} 只鱿鱼，单价 ${value.bountyPerSquid} 筹码；${multDesc}；${triggerDesc}${sevenTwoDesc}。`;
@@ -109,10 +117,20 @@ export function SquidConfigFields({
         seatIndex: i,
       }));
 
+  const effectiveRoundStartCount =
+    hasLiveTablePlayers &&
+    activeSquidState &&
+    activeSquidState.roundNumber > 0 &&
+    activeSquidState.remainingSquids > 0 &&
+    activeSquidState.roundStartParticipantCount >= 2
+      ? activeSquidState.roundStartParticipantCount
+      : previewPlayers.length;
+
   const previewSettlement = simulateSquidSettlementPreview({
     config: value,
     players: previewPlayers,
     currentSquids: hasLiveTablePlayers ? activeSquidState?.playerSquids : undefined,
+    roundStartParticipantCount: effectiveRoundStartCount,
     dealerSeatIndex,
     configVersion: activeSquidState?.configVersion ?? 1,
     roundNumber: activeSquidState?.roundNumber || 1,
@@ -148,7 +166,7 @@ export function SquidConfigFields({
             </button>
           )}
         </div>
-        <p>{buildNaturalRuleSummary(value, previewPlayers.length)}</p>
+        <p>{buildNaturalRuleSummary(value, previewPlayers.length, effectiveRoundStartCount)}</p>
       </div>
 
       {/* Tier 1: Basic Settings (Mode + Unit Bounty) */}
@@ -387,16 +405,31 @@ export function SquidConfigFields({
             )}
 
             <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
-              <label className="flex items-center justify-between gap-2 rounded border border-white/[0.08] bg-[#080A0B] px-2.5 py-2 cursor-pointer">
-                <span className="text-[11px] text-[#D6DDD9]">仅剩 1 人 0 鱿鱼即结算</span>
-                <input
-                  type="checkbox"
-                  disabled={disabled || value.mode === 'standup'}
-                  checked={value.mode === 'standup' ? true : value.endOnSingleZero}
-                  onChange={(e) => update({ endOnSingleZero: e.target.checked })}
-                  className="h-3.5 w-3.5 accent-[#D4A853] cursor-pointer"
-                />
-              </label>
+              {(() => {
+                // Keep checkbox editable so hosts can pre-configure before filling seats,
+                // while noting when a 2-player heads-up start defers settlement to pool exhaustion.
+                const singleZeroInert = value.mode !== 'standup' && effectiveRoundStartCount === 2;
+                return (
+                  <label
+                    title={singleZeroInert ? '双人开局仅在鱿鱼池分完时结算（补人后开新轮即可生效）' : undefined}
+                    className="flex items-center justify-between gap-2 rounded border border-white/[0.08] bg-[#080A0B] px-2.5 py-2 cursor-pointer"
+                  >
+                    <span className="text-[11px] text-[#D6DDD9]">
+                      仅剩 1 人 0 鱿鱼即结算
+                      {singleZeroInert && (
+                        <span className="ml-1 text-[10px] text-[#8B9691]">（双人开局不生效）</span>
+                      )}
+                    </span>
+                    <input
+                      type="checkbox"
+                      disabled={disabled || value.mode === 'standup'}
+                      checked={value.mode === 'standup' ? true : value.endOnSingleZero}
+                      onChange={(e) => update({ endOnSingleZero: e.target.checked })}
+                      className="h-3.5 w-3.5 accent-[#D4A853] cursor-pointer disabled:cursor-not-allowed"
+                    />
+                  </label>
+                );
+              })()}
               <label className="flex items-center justify-between gap-2 rounded border border-white/[0.08] bg-[#080A0B] px-2.5 py-2 cursor-pointer">
                 <span className="text-[11px] text-[#D6DDD9]">结算后自动开新轮（清空计数）</span>
                 <input
