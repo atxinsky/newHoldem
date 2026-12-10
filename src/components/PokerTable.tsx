@@ -47,6 +47,7 @@ import type {
   SquidGameConfig,
 } from '../shared/types';
 import type { AvatarImpactEvent, ImpactBubbleKind } from '../utils/avatarImpactFx';
+import type { FoldableLayoutState } from '../utils/foldable';
 import { soundFx } from '../utils/soundFx';
 import { ActionDock } from './ActionDock';
 import {
@@ -79,6 +80,9 @@ interface PokerTableProps {
   muted: boolean;
   bgmEnabled: boolean;
   isDesktop?: boolean;
+  foldLayout?: FoldableLayoutState;
+  prefer2DOverride?: boolean;
+  onTogglePrefer2D?: () => void;
   externalModalOpen?: boolean;
   isReconnecting?: boolean;
   cameraPreset: CameraPreset;
@@ -142,6 +146,9 @@ export function PokerTable({
   muted,
   bgmEnabled,
   isDesktop = true,
+  foldLayout,
+  prefer2DOverride = false,
+  onTogglePrefer2D,
   externalModalOpen = false,
   isReconnecting = false,
   cameraPreset,
@@ -749,10 +756,27 @@ export function PokerTable({
     return '发牌中…';
   }, [table.allInRunout, table.phase, table.players.length, table.winners, activeTurnPlayer]);
 
+  const isTabletopSplit = Boolean(
+    foldLayout?.isTabletop && foldLayout.hingeTopDp >= 180
+  );
+  const topSplitStyle = isTabletopSplit
+    ? { maxHeight: `${foldLayout!.hingeTopDp}px` }
+    : undefined;
+  const bottomSplitStyle = isTabletopSplit
+    ? { marginTop: 'auto', paddingBottom: 'var(--fold-inset-bottom)' }
+    : { paddingBottom: 'var(--fold-inset-bottom)' };
+
   return (
     <div className="pointer-events-none relative z-10 flex min-h-dvh flex-col justify-between text-[#F3F1EC]">
       {/* Slim Perimeter Top Bar (clean unboxed luxury nav, zero duplicate chat/emoji buttons) */}
-      <header className="pointer-events-auto flex items-center justify-between gap-2 border-b border-white/[0.06] bg-[#0A0C0E]/82 backdrop-blur-md px-3 py-2 sm:gap-4 sm:px-6">
+      <header
+        style={{
+          paddingTop: 'calc(0.5rem + var(--fold-inset-top))',
+          paddingLeft: 'calc(0.75rem + var(--fold-inset-left))',
+          paddingRight: 'calc(0.75rem + var(--fold-inset-right))',
+        }}
+        className="pointer-events-auto flex items-center justify-between gap-2 border-b border-white/[0.06] bg-[#0A0C0E]/82 backdrop-blur-md py-2 sm:gap-4 sm:px-6"
+      >
         <div className="flex items-center gap-2 sm:gap-3 min-w-0">
           <button
             type="button"
@@ -861,6 +885,24 @@ export function PokerTable({
             </button>
           )}
 
+          {(foldLayout?.isAndroidApp || foldLayout?.isFoldWide) && onTogglePrefer2D && (
+            <button
+              type="button"
+              data-testid="fold-3d-toggle-btn"
+              onClick={onTogglePrefer2D}
+              title={
+                foldLayout?.isTabletop
+                  ? '折叠屏悬停分屏模式'
+                  : foldLayout?.isFoldWide
+                    ? '折叠屏宽屏模式'
+                    : '外屏模式'
+              }
+              className="touch-manipulation h-8 rounded border border-white/[0.12] bg-[#121619]/90 px-2 font-mono-num text-[11px] font-medium text-[#E8CF96] hover:border-[#D4A853]/60 transition-colors whitespace-nowrap"
+            >
+              {prefer2DOverride || !isDesktop ? '切 3D' : '切 2D'}
+            </button>
+          )}
+
           {hasCompletedHands && (
             <button
               type="button"
@@ -954,9 +996,18 @@ export function PokerTable({
       </header>
 
       {/* Main Spatial Overlay */}
-      <main className="mx-auto flex w-full max-w-6xl flex-1 flex-col justify-between px-3 py-2 sm:px-6 sm:py-3">
+      <main
+        className={`mx-auto flex w-full ${
+          foldLayout?.isFoldWide ? 'max-w-7xl' : 'max-w-6xl'
+        } flex-1 flex-col justify-between px-3 py-2 sm:px-6 sm:py-3`}
+      >
         {/* Top Perimeter: Whisper-Quiet Table Strip + Opponents (spaced clearly so bubbles never overlap pot bar) */}
-        <div className="flex flex-col items-center gap-4 sm:gap-5">
+        <div
+          style={topSplitStyle}
+          className={`flex flex-col items-center gap-4 sm:gap-5 ${
+            isTabletopSplit ? 'overflow-y-auto' : ''
+          }`}
+        >
           {(() => {
             const overview = getHandOverviewStats(table);
             return (
@@ -1564,6 +1615,7 @@ export function PokerTable({
         {/* Bottom Zone: Local Player Seat + Action Dock */}
         <section
           aria-label="我的手牌与操作区"
+          style={bottomSplitStyle}
           className="pointer-events-auto mx-auto flex w-full max-w-3xl flex-col gap-2"
         >
           {selfPlayer && (() => {
@@ -1626,6 +1678,7 @@ export function PokerTable({
             handEvaluationName={table.myHandEvaluation?.categoryName ?? null}
             statusMessage={isReconnecting ? '网络重连中，恢复后可继续操作…' : statusText}
             disabled={isReconnecting}
+            touchFriendly={Boolean(foldLayout?.isAndroidApp || foldLayout?.isFoldable)}
             disabledReason={isReconnecting ? '网络重连中，请稍候…' : undefined}
             hotkeysDisabled={
               isReconnecting ||

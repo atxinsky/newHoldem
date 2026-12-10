@@ -46,6 +46,7 @@ interface PokerScene3DProps {
   myPlayerId: string;
   cameraPreset?: CameraPreset;
   ambientOnly?: boolean;
+  isTabletop?: boolean;
   nudgePulse?: { targetPlayerId: string; key: number } | null;
   onWebGlUnavailable?: () => void;
 }
@@ -231,27 +232,45 @@ function computeSeatAnchors(
 function getCameraGoal(
   preset: CameraPreset,
   aspect: number,
-  ambientOnly: boolean
+  ambientOnly: boolean,
+  isTabletop: boolean = false
 ): { pos: THREE.Vector3; target: THREE.Vector3; fov: number } {
   const isPortrait = aspect < 1.05;
+  const isFoldSquare = !isPortrait && aspect <= 1.32;
   if (ambientOnly) {
     return {
       pos: new THREE.Vector3(0, 5.0, 6.2),
       target: new THREE.Vector3(0, -0.18, 0.1),
-      fov: isPortrait ? 48 : 40,
+      fov: isPortrait ? 48 : isFoldSquare ? 43 : 40,
+    };
+  }
+  if (isTabletop) {
+    // Flex / Tabletop posture: lift camera and shift target downward so full table sits cleanly in upper half above hinge
+    return {
+      pos: new THREE.Vector3(0, 7.6, 7.4),
+      target: new THREE.Vector3(0, -0.45, 0.25),
+      fov: 46,
     };
   }
   if (preset === 'overhead') {
     return {
-      pos: new THREE.Vector3(0, isPortrait ? 11.2 : 8.2, isPortrait ? 3.1 : 2.35),
-      target: new THREE.Vector3(0, 0, isPortrait ? 0.25 : 0.08),
-      fov: isPortrait ? 48 : 41,
+      pos: new THREE.Vector3(
+        0,
+        isPortrait ? 11.2 : isFoldSquare ? 9.6 : 8.2,
+        isPortrait ? 3.1 : isFoldSquare ? 2.75 : 2.35
+      ),
+      target: new THREE.Vector3(0, 0, isPortrait ? 0.25 : isFoldSquare ? 0.16 : 0.08),
+      fov: isPortrait ? 48 : isFoldSquare ? 44 : 41,
     };
   }
   return {
-    pos: new THREE.Vector3(0, isPortrait ? 9.2 : 5.35, isPortrait ? 7.8 : 5.35),
-    target: new THREE.Vector3(0, -0.04, isPortrait ? 0.35 : 0.08),
-    fov: isPortrait ? 48 : 42,
+    pos: new THREE.Vector3(
+      0,
+      isPortrait ? 9.2 : isFoldSquare ? 6.7 : 5.35,
+      isPortrait ? 7.8 : isFoldSquare ? 6.35 : 5.35
+    ),
+    target: new THREE.Vector3(0, isFoldSquare ? -0.06 : -0.04, isPortrait ? 0.35 : isFoldSquare ? 0.16 : 0.08),
+    fov: isPortrait ? 48 : isFoldSquare ? 44 : 42,
   };
 }
 
@@ -280,6 +299,7 @@ function PokerScene3DInner({
   myPlayerId,
   cameraPreset = 'classic',
   ambientOnly = false,
+  isTabletop = false,
   nudgePulse = null,
   onWebGlUnavailable,
 }: PokerScene3DProps) {
@@ -296,6 +316,7 @@ function PokerScene3DInner({
     myPlayerId,
     cameraPreset,
     ambientOnly,
+    isTabletop,
     onWebGlUnavailable,
   });
   propsRef.current = {
@@ -303,6 +324,7 @@ function PokerScene3DInner({
     myPlayerId,
     cameraPreset,
     ambientOnly,
+    isTabletop,
     onWebGlUnavailable,
   };
 
@@ -447,7 +469,8 @@ function PokerScene3DInner({
       const g = getCameraGoal(
         propsRef.current.cameraPreset,
         w / Math.max(1, h),
-        propsRef.current.ambientOnly
+        propsRef.current.ambientOnly,
+        propsRef.current.isTabletop
       );
       camGoalPos.copy(g.pos);
       camGoalTarget.copy(g.target);
@@ -1942,7 +1965,7 @@ function PokerScene3DInner({
 
   useEffect(() => {
     cameraGoalFnRef.current?.();
-  }, [cameraPreset, ambientOnly]);
+  }, [cameraPreset, ambientOnly, isTabletop]);
 
   useEffect(() => {
     if (nudgePulse?.targetPlayerId) {

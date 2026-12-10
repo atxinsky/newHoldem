@@ -33,6 +33,7 @@ import type {
   ServerWsMessage,
   SquidGameConfig,
 } from "./shared/types";
+import { useFoldableLayout } from "./utils/foldable";
 import type { BotChatConfigRequest } from "./components/TableChatPanel";
 import { type ChipActionKind, soundFx } from "./utils/soundFx";
 
@@ -128,10 +129,9 @@ export default function App() {
     const params = new URLSearchParams(window.location.search);
     return (params.get("room") || "CLUB01").toUpperCase();
   });
-  const [isDesktop, setIsDesktop] = useState<boolean>(() => {
-    if (typeof window === "undefined") return true;
-    return window.matchMedia("(min-width: 768px)").matches;
-  });
+  const foldLayout = useFoldableLayout();
+  const [prefer2DOverride, setPrefer2DOverride] = useState(false);
+  const isDesktop = foldLayout.prefer3D;
 
   const [screen, setScreen] = useState<"title" | "playing">("title");
   const [table, setTable] = useState<ClientTableView | null>(null);
@@ -229,14 +229,7 @@ export default function App() {
     soundFx.setBgmEnabled(profile.bgmEnabled);
   }, [profile]);
 
-  // Track desktop (>=768px) vs mobile (<768px) to keep mobile completely 2D
-  useEffect(() => {
-    const mq = window.matchMedia("(min-width: 768px)");
-    const update = () => setIsDesktop(mq.matches);
-    update();
-    mq.addEventListener("change", update);
-    return () => mq.removeEventListener("change", update);
-  }, []);
+  // Viewport / foldable posture tracking handled live by useFoldableLayout()
 
   // Fade in Jazz Lounge ambient music cleanly on first user interaction
   useEffect(() => {
@@ -617,7 +610,7 @@ export default function App() {
     const actionable = newEvents.filter((ev) => ev.actionType !== "blind");
     const eventsToPlay =
       actionable.length > 0 ? actionable : newEvents.slice(-1);
-    const use3DTable = isDesktop && !webglFailed;
+    const use3DTable = isDesktop && !webglFailed && !prefer2DOverride;
     const baseDelay = use3DTable ? 190 : 25;
 
     eventsToPlay.forEach((ev, idx) => {
@@ -635,11 +628,11 @@ export default function App() {
         delayMs: baseDelay + idx * 95,
       });
     });
-  }, [table, isDesktop, webglFailed]);
+  }, [table, isDesktop, webglFailed, prefer2DOverride]);
 
   // Play shuffle and community-card snap audio in 2D / mobile / WebGL-fallback mode
   useEffect(() => {
-    const use3DTable = isDesktop && !webglFailed;
+    const use3DTable = isDesktop && !webglFailed && !prefer2DOverride;
     if (!table || use3DTable) {
       prev2dDealRef.current = table
         ? {
@@ -673,7 +666,7 @@ export default function App() {
         soundFx.playCardSnap((i - prev.communityCount) * 70, stage);
       }
     }
-  }, [table, isDesktop, webglFailed]);
+  }, [table, isDesktop, webglFailed, prefer2DOverride]);
 
   // Global M shortcut to mute SFX/BGM audio (ignores Ctrl/Meta/Alt combos and editable elements)
   useEffect(() => {
@@ -1148,7 +1141,7 @@ export default function App() {
     equippedAchievement: effectiveEquippedPref,
   };
 
-  const use3D = isDesktop && !webglFailed;
+  const use3D = isDesktop && !webglFailed && !prefer2DOverride;
 
   const handleDismissInvite = useCallback(() => {
     setInvitedRoomId(null);
@@ -1196,6 +1189,7 @@ export default function App() {
             myPlayerId={playerId}
             cameraPreset={cameraPreset}
             ambientOnly={isLobby}
+            isTabletop={foldLayout.isTabletop}
             nudgePulse={nudgePulse}
             onWebGlUnavailable={() => setWebglFailed(true)}
           />
@@ -1222,6 +1216,9 @@ export default function App() {
             muted={muted}
             bgmEnabled={bgmEnabled}
             isDesktop={use3D}
+            foldLayout={foldLayout}
+            prefer2DOverride={prefer2DOverride}
+            onTogglePrefer2D={() => setPrefer2DOverride((prev) => !prev)}
             externalModalOpen={
               personalCenterOpen || rankingsOpen || emailModalOpen
             }

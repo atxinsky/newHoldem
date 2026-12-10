@@ -5,6 +5,10 @@
     --font-display: 'Cormorant Garamond', 'Noto Sans SC', Georgia, serif;
     --font-sans: 'Plus Jakarta Sans', 'Noto Sans SC', -apple-system, BlinkMacSystemFont, sans-serif;
     --font-mono: 'JetBrains Mono', ui-monospace, SFMono-Regular, monospace;
+    --fold-inset-top: env(safe-area-inset-top, 0px);
+    --fold-inset-bottom: env(safe-area-inset-bottom, 0px);
+    --fold-inset-left: env(safe-area-inset-left, 0px);
+    --fold-inset-right: env(safe-area-inset-right, 0px);
   }
 
   body {
@@ -13,6 +17,11 @@
     color: #F3F1EC;
     margin: 0;
     overflow-x: hidden;
+    -webkit-tap-highlight-color: transparent;
+  }
+
+  button, input[type='range'] {
+    touch-action: manipulation;
   }
 }
 
