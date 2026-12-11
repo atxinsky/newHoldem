@@ -1569,7 +1569,18 @@ async function startServer() {
   app.get("/api/rooms/:roomId/history", (req, res) => {
     const id = normalizeRoomId(req.params.roomId);
     const limit = Math.max(1, Math.min(100, Number(req.query.limit) || 20));
-    const history = sharedDb.getRoomHandHistory(id, limit);
+    const ctx = rooms.get(id);
+    const showBots = ctx ? ctx.state.revealBotsOnShowdown !== false : true;
+    const rawHistory = sharedDb.getRoomHandHistory(id, limit);
+    const history = showBots
+      ? rawHistory
+      : rawHistory.map((rec) => ({
+          ...rec,
+          players: rec.players.map((pl) => ({
+            ...pl,
+            holeCards: pl.revealed ? pl.holeCards : null,
+          })),
+        }));
     res.json({ roomId: id, history });
   });
 

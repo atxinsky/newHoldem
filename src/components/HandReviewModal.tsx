@@ -615,7 +615,7 @@ export function HandReviewModal({
 
                     {report.showdownOpponents.length > 0 && (
                       <div className="flex flex-wrap items-center gap-x-6 gap-y-2.5 border-t border-white/[0.08] pt-3.5">
-                        <span className="text-[11px] font-medium text-[#7E8883]">摊牌亮牌</span>
+                        <span className="text-[11px] font-medium text-[#7E8883]">对手底牌</span>
                         {report.showdownOpponents.map((opp) => (
                           <div key={opp.id} className="flex items-center gap-2 text-xs">
                             {opp.position && (

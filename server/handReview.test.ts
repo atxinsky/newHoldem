@@ -285,3 +285,43 @@ test('generateHandReview recognizes postflop nut flush draw semi-bluff rather th
   assert.equal(flopDec.verdict, 'optimal');
   assert.match(flopDec.analysis, /半诈唬/);
 });
+
+test('generateHandReview shows folded AI bot hole cards in showdownOpponents while keeping unrevealed humans hidden', () => {
+  const table = createTableState('REV_BOT_REVEAL', 10, 20, 2000);
+  addPlayerToTable(table, { id: 'hero', name: 'Hero', chips: 2000, isBot: false });
+  addPlayerToTable(table, { id: 'other_human', name: 'OtherHuman', chips: 2000, isBot: false });
+  addPlayerToTable(table, { id: 'bot1', name: '陈默', chips: 2000, isBot: true });
+  startNewHand(table, () => 0.4, 1_000);
+
+  // Set deterministic cards and fold both other_human & bot1 so Hero wins preflop
+  table.players.find((p) => p.id === 'bot1')!.holeCards = [
+    { suit: 'hearts', rank: 13 },
+    { suit: 'clubs', rank: 12 },
+  ];
+  table.players.find((p) => p.id === 'other_human')!.holeCards = [
+    { suit: 'spades', rank: 7 },
+    { suit: 'diamonds', rank: 2 },
+  ];
+
+  while (table.phase !== 'showdown' && table.currentTurnPlayerId) {
+    const actor = table.currentTurnPlayerId;
+    if (actor === 'hero') {
+      applyPlayerAction(table, actor, { type: 'raise', amount: 60 }, 1100);
+    } else {
+      applyPlayerAction(table, actor, { type: 'fold' }, 1150);
+    }
+  }
+  assert.equal(table.phase, 'showdown');
+
+  const rawRecord = table.handHistory[table.handHistory.length - 1];
+  const report = generateHandReview({ record: rawRecord, heroId: 'hero', startingChips: 2000 });
+  assert.ok(report);
+  const botOpp = report.showdownOpponents.find((o) => o.id === 'bot1');
+  assert.ok(botOpp, 'Folded AI bot cards must be visible in HandReview showdownOpponents');
+  assert.match(botOpp!.handName, /弃牌底牌/);
+  assert.equal(
+    report.showdownOpponents.some((o) => o.id === 'other_human'),
+    false,
+    'Unrevealed human opponent cards must never leak in HandReview'
+  );
+});

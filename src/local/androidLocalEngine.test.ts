@@ -556,12 +556,31 @@ test('LocalClubHost supports toggle_pause & toggle_reveal_bots across live play 
       'Default revealBotsOnShowdown=true must expose all AI bots hole cards after hand end'
     );
 
-    // Toggle reveal off -> non-showdown/folded bot cards hide cleanly
+    // Check /hand-review shows folded/unrevealed bot cards when revealBotsOnShowdown=true
+    const revOn = await host.handleHttpRequest('/api/rooms/CLUB01/hand-review', 'POST', {
+      playerId: 'pause_hero',
+    });
+    assert.equal(revOn.status, 200);
+    const reportOn = (revOn.json as { report: { showdownOpponents: Array<{ id: string }> } }).report;
+    assert.ok(reportOn.showdownOpponents.length >= 1);
+
+    // Toggle reveal off -> non-showdown/folded bot cards hide cleanly in table & /hand-review
     conn.sendToServer({ type: 'toggle_reveal_bots', enabled: false });
     assert.equal(latestTable!.revealBotsOnShowdown, false);
     const botsAfterOff = latestTable!.players.filter((p) => p.isBot && p.folded);
     for (const fb of botsAfterOff) {
       assert.equal(fb.holeCards, null);
+    }
+    const revOff = await host.handleHttpRequest('/api/rooms/CLUB01/hand-review', 'POST', {
+      playerId: 'pause_hero',
+    });
+    assert.equal(revOff.status, 200);
+    const reportOff = (revOff.json as { report: { showdownOpponents: Array<{ id: string }> } }).report;
+    for (const fb of botsAfterOff) {
+      assert.equal(
+        reportOff.showdownOpponents.some((o) => o.id === fb.id),
+        false
+      );
     }
 
     conn.close();

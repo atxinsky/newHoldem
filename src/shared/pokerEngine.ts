@@ -581,13 +581,28 @@ export function removePlayerFromTable(state: TableState, playerId: string): void
   // If currently in an active hand, preserve any dead money and fold them first so game doesn't stall
   const wasActiveHand = state.phase !== 'waiting' && state.phase !== 'showdown';
   if (wasActiveHand && removed.inHand && !removed.folded) {
-    if (state.currentTurnPlayerId === playerId) {
+    if (state.currentTurnPlayerId === playerId && !state.isPaused) {
       applyPlayerAction(state, playerId, { type: 'fold' }, Date.now(), { stepAllIn: true });
     } else {
+      const now = Date.now();
       removed.folded = true;
       removed.actedThisRound = true;
       removed.lastActionLabel = '离开弃牌';
-      checkAndAdvanceAfterPassiveFold(state, { stepAllIn: true });
+      if (state.currentTurnPlayerId === playerId) {
+        // When paused, applyPlayerAction refuses mutations; advance turn directly while staying paused.
+        pushLog(state, `${removed.name} 离开弃牌`);
+        recordActionAndPot(state, {
+          playerId: removed.id,
+          playerName: removed.name,
+          actionType: 'fold',
+          actionLabel: '离开弃牌',
+          amountAdded: 0,
+          timestamp: now,
+        });
+        advanceAfterAction(state, removed.seatIndex, now, { stepAllIn: true });
+      } else {
+        checkAndAdvanceAfterPassiveFold(state, { stepAllIn: true });
+      }
     }
   }
 
@@ -621,6 +636,9 @@ export function removePlayerFromTable(state: TableState, playerId: string): void
     } else if (remainingContenders.length === 0) {
       state.phase = 'waiting';
       state.allInRunout = false;
+      state.isPaused = false;
+      state.pausedTurnRemainingMs = null;
+      state.pausedNextHandRemainingMs = null;
       state.nextHandAt = null;
       state.currentTurnPlayerId = null;
       state.turnDeadline = null;
@@ -631,6 +649,19 @@ export function removePlayerFromTable(state: TableState, playerId: string): void
     const activePlayers = state.players.filter((p) => p.chips > 0);
     if (activePlayers.length < 2) {
       state.nextHandAt = null;
+    }
+  }
+
+  if (state.isPaused) {
+    state.turnDeadline = null;
+    state.nextHandAt = null;
+    if (
+      state.phase !== 'waiting' &&
+      state.phase !== 'showdown' &&
+      state.currentTurnPlayerId &&
+      state.turnTimeoutSec > 0
+    ) {
+      state.pausedTurnRemainingMs = state.turnTimeoutSec * 1000;
     }
   }
 }

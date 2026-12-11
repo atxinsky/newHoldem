@@ -87,6 +87,7 @@ interface PersistedLocalStore {
   squidHistoryByRoom: Record<string, SquidSettlementRecord[]>;
   savedHumanChipsByRoom?: Record<string, Record<string, number>>;
   savedCustomRooms?: Record<string, PersistedCustomRoomConfig>;
+  savedRevealBotsByRoom?: Record<string, boolean>;
 }
 
 interface LocalRoomContext {
@@ -129,6 +130,7 @@ function safeReadStore(): PersistedLocalStore {
         squidHistoryByRoom: {},
         savedHumanChipsByRoom: {},
         savedCustomRooms: {},
+        savedRevealBotsByRoom: {},
       };
     }
     const raw = localStorage.getItem(STORAGE_KEY);
@@ -138,6 +140,7 @@ function safeReadStore(): PersistedLocalStore {
         squidHistoryByRoom: {},
         savedHumanChipsByRoom: {},
         savedCustomRooms: {},
+        savedRevealBotsByRoom: {},
       };
     }
     const parsed = JSON.parse(raw) as Partial<PersistedLocalStore>;
@@ -155,6 +158,10 @@ function safeReadStore(): PersistedLocalStore {
         parsed.savedCustomRooms && typeof parsed.savedCustomRooms === 'object'
           ? parsed.savedCustomRooms
           : {},
+      savedRevealBotsByRoom:
+        parsed.savedRevealBotsByRoom && typeof parsed.savedRevealBotsByRoom === 'object'
+          ? parsed.savedRevealBotsByRoom
+          : {},
     };
   } catch {
     return {
@@ -162,6 +169,7 @@ function safeReadStore(): PersistedLocalStore {
       squidHistoryByRoom: {},
       savedHumanChipsByRoom: {},
       savedCustomRooms: {},
+      savedRevealBotsByRoom: {},
     };
   }
 }
@@ -288,6 +296,10 @@ export class LocalClubHost {
         squidConfig: ctx.state.squidGame.config,
       };
     }
+    if (!this.store.savedRevealBotsByRoom) {
+      this.store.savedRevealBotsByRoom = {};
+    }
+    this.store.savedRevealBotsByRoom[roomId] = ctx.state.revealBotsOnShowdown !== false;
   }
 
   private clearSavedHumanChips(roomId: string, playerId: string): void {
@@ -388,6 +400,10 @@ export class LocalClubHost {
     if (Array.isArray(savedSquid) && savedSquid.length > 0) {
       state.squidGame.settlementHistory = savedSquid.slice(0, 20);
       state.squidGame.lastSettlement = savedSquid[0];
+    }
+    const savedRevealBots = this.store.savedRevealBotsByRoom?.[id];
+    if (typeof savedRevealBots === 'boolean') {
+      state.revealBotsOnShowdown = savedRevealBots;
     }
 
     const ctx: LocalRoomContext = {
@@ -1241,6 +1257,8 @@ export class LocalClubHost {
 
     if (msg.type === 'toggle_reveal_bots') {
       ctx.state.revealBotsOnShowdown = Boolean(msg.enabled);
+      this.syncRoomSnapshotToStore(ctx);
+      safeWriteStore(this.store);
       this.broadcastRoomState(ctx);
       return;
     }
@@ -1435,9 +1453,20 @@ export class LocalClubHost {
         : [];
       const reports: Array<NonNullable<ReturnType<typeof generateHandReview>>> = [];
       const reportsByHand: Record<number, NonNullable<ReturnType<typeof generateHandReview>>> = {};
+      const showBots = ctx.state.revealBotsOnShowdown !== false;
       for (const rec of heroHands) {
+        const safeRec = {
+          ...rec,
+          players: rec.players.map((pl) => ({
+            ...pl,
+            holeCards:
+              pl.id === playerId || pl.revealed || (showBots && Boolean(pl.isBot))
+                ? pl.holeCards
+                : null,
+          })),
+        };
         const rep = generateHandReview({
-          record: rec,
+          record: safeRec,
           heroId: playerId,
           startingChips: ctx.state.startingChips,
           profiler: ctx.opponentProfiler,
@@ -1484,8 +1513,19 @@ export class LocalClubHost {
           ? (heroHands.find((h) => h.handNumber === reqHand) ?? null)
           : heroHands[heroHands.length - 1];
       if (!target) return { status: 404, json: { ok: false, error: '未找到牌局记录' } };
+      const showBots = ctx.state.revealBotsOnShowdown !== false;
+      const safeTarget = {
+        ...target,
+        players: target.players.map((pl) => ({
+          ...pl,
+          holeCards:
+            pl.id === playerId || pl.revealed || (showBots && Boolean(pl.isBot))
+              ? pl.holeCards
+              : null,
+        })),
+      };
       const report = generateHandReview({
-        record: target,
+        record: safeTarget,
         heroId: playerId,
         startingChips: ctx.state.startingChips,
         profiler: ctx.opponentProfiler,

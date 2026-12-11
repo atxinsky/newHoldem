@@ -1002,20 +1002,32 @@ export function generateHandReview(params: GenerateHandReviewParams): HandReview
   const mistakes = allDecisions.filter((d) => d.verdict === 'mistake');
   const inaccuracies = allDecisions.filter((d) => d.verdict === 'inaccuracy');
 
-  // Showdown opponent evidence (only public/revealed cards!)
+  // Opponent evidence: public showdown/revealed cards plus AI bot cards when disclosed by caller
   const showdownOpponents = record.players
-    .filter((p) => p.id !== heroId && p.revealed && p.holeCards && p.holeCards.length === 2)
+    .filter(
+      (p) =>
+        p.id !== heroId &&
+        (p.revealed || Boolean(p.isBot)) &&
+        p.holeCards &&
+        p.holeCards.length === 2
+    )
     .map((p) => {
       const ev =
         record.communityCards.length >= 3
           ? evaluateBestHand([...p.holeCards!, ...record.communityCards])
           : null;
+      const handName =
+        p.folded && !p.revealed
+          ? ev
+            ? `弃牌底牌 · ${ev.categoryName}`
+            : '弃牌底牌'
+          : (ev?.categoryName ?? '已亮牌');
       return {
         id: p.id,
         name: p.name,
         position: positionMap.get(p.id),
         holeCards: p.holeCards!,
-        handName: ev?.categoryName ?? '已亮牌',
+        handName,
         netChange: p.netChange,
         isWinner: winnerIds.has(p.id),
       };

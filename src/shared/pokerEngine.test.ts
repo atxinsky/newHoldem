@@ -769,6 +769,42 @@ test('revealBotsOnShowdown shows folded/unshown AI bot cards after hand end whil
   );
 });
 
+test('removePlayerFromTable advances current turn cleanly even when table is paused (no dangling turn deadlock)', () => {
+  const table = createTableState('ROOM_PAUSED_LEAVE', 10, 20, 2000, 30);
+  addPlayerToTable(table, { id: 'p1', name: 'P1', chips: 2000 });
+  addPlayerToTable(table, { id: 'p2', name: 'P2', chips: 2000 });
+  addPlayerToTable(table, { id: 'p3', name: 'P3', chips: 2000 });
+
+  startNewHand(table, () => 0.4, 1_000);
+  const firstTurn = table.currentTurnPlayerId!;
+  assert.equal(setTablePaused(table, true, 2_000), true);
+  assert.equal(table.isPaused, true);
+  assert.equal(table.turnDeadline, null);
+
+  // Current turn player leaves while table is paused
+  removePlayerFromTable(table, firstTurn);
+  assert.notEqual(
+    table.currentTurnPlayerId,
+    firstTurn,
+    'Removed actor must never remain dangling as currentTurnPlayerId'
+  );
+  assert.ok(
+    table.players.some((p) => p.id === table.currentTurnPlayerId),
+    'Turn must advance to a remaining seated contender'
+  );
+  assert.equal(table.isPaused, true);
+  assert.equal(table.turnDeadline, null);
+
+  // Resuming restores turn timer and allows the next player to act cleanly
+  assert.equal(setTablePaused(table, false, 10_000), true);
+  assert.ok(table.turnDeadline !== null && table.turnDeadline > 10_000);
+  const nextActor = table.currentTurnPlayerId!;
+  const actRes = applyPlayerAction(table, nextActor, { type: 'fold' }, 11_000);
+  assert.equal(actRes.ok, true);
+  assert.equal(actRes.handFinished, true);
+  assert.equal(table.phase, 'showdown');
+});
+
 
 
 
