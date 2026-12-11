@@ -573,7 +573,8 @@ export function rebindPlayerIdInTable(
   return true;
 }
 
-export function removePlayerFromTable(state: TableState, playerId: string): void {
+/** Removes a seat and returns its stack after all departure obligations. */
+export function removePlayerFromTable(state: TableState, playerId: string): number | undefined {
   const idx = state.players.findIndex((p) => p.id === playerId);
   if (idx === -1) return;
   const removed = state.players[idx];
@@ -664,6 +665,7 @@ export function removePlayerFromTable(state: TableState, playerId: string): void
       state.pausedTurnRemainingMs = state.turnTimeoutSec * 1000;
     }
   }
+  return removed.chips;
 }
 
 export function rebuyPlayerChips(state: TableState, playerId: string): boolean {

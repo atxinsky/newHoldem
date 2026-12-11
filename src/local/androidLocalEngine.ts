@@ -270,8 +270,8 @@ export class LocalClubHost {
     const roomChips = { ...(this.store.savedHumanChipsByRoom[roomId] ?? {}) };
     for (const p of ctx.state.players) {
       if (p.isBot) continue;
-      if (Number.isFinite(p.chips) && p.chips > 0) {
-        roomChips[p.id] = Math.floor(p.chips);
+      if (Number.isFinite(p.chips) && (p.chips > 0 || !ctx.state.allowRebuy)) {
+        roomChips[p.id] = Math.max(0, Math.floor(p.chips));
       } else {
         delete roomChips[p.id];
       }
@@ -302,14 +302,21 @@ export class LocalClubHost {
     this.store.savedRevealBotsByRoom[roomId] = ctx.state.revealBotsOnShowdown !== false;
   }
 
-  private clearSavedHumanChips(roomId: string, playerId: string): void {
-    const roomMap = this.store.savedHumanChipsByRoom?.[roomId];
-    if (!roomMap || !(playerId in roomMap)) return;
-    delete roomMap[playerId];
-    if (Object.keys(roomMap).length === 0 && this.store.savedHumanChipsByRoom) {
-      delete this.store.savedHumanChipsByRoom[roomId];
+  private leaveSeat(ctx: LocalRoomContext, playerId: string): void {
+    const { state } = ctx;
+    const chips = removePlayerFromTable(state, playerId);
+    ctx.consecutiveTimeouts.delete(playerId);
+    this.syncRoomSnapshotToStore(ctx);
+    const stacks = this.store.savedHumanChipsByRoom ??= {};
+    if (!state.allowRebuy && chips !== undefined) {
+      stacks[state.roomId] = { ...stacks[state.roomId], [playerId]: chips };
+    } else if (stacks[state.roomId]) {
+      delete stacks[state.roomId][playerId];
+      if (Object.keys(stacks[state.roomId]).length === 0) delete stacks[state.roomId];
     }
+    this.store.squidHistoryByRoom[state.roomId] = state.squidGame.settlementHistory.slice(0, 20);
     safeWriteStore(this.store);
+    this.broadcastRoomState(ctx);
   }
 
   private ensureDefaultRooms(seedBots: boolean): void {
@@ -766,6 +773,21 @@ export class LocalClubHost {
   private broadcastRoomState(ctx: LocalRoomContext): void {
     this.recordShowdownIfNeeded(ctx);
     const { state } = ctx;
+    if (!state.allowRebuy && state.phase !== 'waiting' && state.phase !== 'showdown') {
+      // Persist mid-hand only when a human player's remaining stack actually changed
+      // (blinds, bet, call, raise, all-in) instead of serializing the entire store on every bot turn.
+      const savedMap = this.store.savedHumanChipsByRoom?.[state.roomId];
+      const humanStackChanged = state.players.some(
+        (p) =>
+          !p.isBot &&
+          Number.isFinite(p.chips) &&
+          savedMap?.[p.id] !== Math.max(0, Math.floor(p.chips))
+      );
+      if (humanStackChanged) {
+        this.syncRoomSnapshotToStore(ctx);
+        safeWriteStore(this.store);
+      }
+    }
     if (
       !state.isPaused &&
       state.phase === 'showdown' &&
@@ -1065,10 +1087,7 @@ export class LocalClubHost {
       if (conn.roomId && conn.roomId !== targetRoomId && conn.playerId) {
         const prev = this.rooms.get(conn.roomId);
         if (prev) {
-          removePlayerFromTable(prev.state, conn.playerId);
-          prev.consecutiveTimeouts.delete(conn.playerId);
-          this.clearSavedHumanChips(prev.state.roomId, conn.playerId);
-          this.broadcastRoomState(prev);
+          this.leaveSeat(prev, conn.playerId);
         }
       }
 
@@ -1076,13 +1095,11 @@ export class LocalClubHost {
       const rawSavedChips = !alreadySeated
         ? this.store.savedHumanChipsByRoom?.[targetRoomId]?.[cleanId]
         : undefined;
-      // Mirror the save gate in syncRoomSnapshotToStore (any positive stack is
-      // persisted): restore every positive stack, including short stacks below
-      // one big blind — silently discarding them would destroy saved chips.
+      // Freezeout stacks include zero, which represents an eliminated seat.
       const restoredChips =
         typeof rawSavedChips === 'number' &&
         Number.isFinite(rawSavedChips) &&
-        Math.floor(rawSavedChips) > 0
+        rawSavedChips >= 0
           ? Math.floor(rawSavedChips)
           : undefined;
 
@@ -1128,10 +1145,7 @@ export class LocalClubHost {
         conn.roomId = null;
         conn.playerId = null;
         if (ctx) {
-          removePlayerFromTable(ctx.state, pid);
-          ctx.consecutiveTimeouts.delete(pid);
-          this.clearSavedHumanChips(ctx.state.roomId, pid);
-          this.broadcastRoomState(ctx);
+          this.leaveSeat(ctx, pid);
           this.broadcastRoomsList();
         }
       }

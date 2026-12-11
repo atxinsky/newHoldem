@@ -31,6 +31,38 @@ export function secretsMatch(
 }
 
 /**
+ * A seat remains reserved while the room keeps its replay or freezeout balance.
+ * Legacy guests without a credential can keep using their original connection.
+ */
+export function authorizeSeatClaim({
+  reserved,
+  sameConnection,
+  storedSecret,
+  storedUid,
+  providedSecret,
+  verifiedUid,
+}: {
+  reserved: boolean;
+  sameConnection: boolean;
+  storedSecret?: string;
+  storedUid?: string;
+  providedSecret?: string;
+  verifiedUid?: string | null;
+}): { allowed: boolean; verifiedOwner: boolean; sameAccount: boolean } {
+  const sameAccount = Boolean(storedUid && storedUid === verifiedUid);
+  const accountMismatch = Boolean(storedUid && verifiedUid && !sameAccount);
+  const verifiedOwner = !accountMismatch &&
+    (sameAccount || secretsMatch(storedSecret, providedSecret));
+  return {
+    allowed: !accountMismatch && (
+      verifiedOwner || (!storedUid && !storedSecret && (!reserved || sameConnection))
+    ),
+    verifiedOwner,
+    sameAccount,
+  };
+}
+
+/**
  * Verifies whether a requester is authorized to delete a room.
  * - When any human player is seated in the room (including during a transient disconnect grace period),
  *   only the room host may delete it; HTTP requests MUST also present the matching X-Seat-Secret.

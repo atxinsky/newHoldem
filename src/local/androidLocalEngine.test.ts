@@ -1,7 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import type { ClientTableView, ServerWsMessage, TableState } from '../shared/types';
-import { removePlayerFromTable, startNewHand } from '../shared/pokerEngine';
+import { applyPlayerAction, removePlayerFromTable, startNewHand } from '../shared/pokerEngine';
 import { LocalClubHost } from './androidLocalEngine';
 
 type HostInternals = {
@@ -503,14 +503,15 @@ test('LocalClubHost resets consecutiveTimeouts on normal action and pauses autoN
   }
 });
 
-test('LocalClubHost supports toggle_pause & toggle_reveal_bots across live play and showdown', async () => {
+test('LocalClubHost supports toggle_pause & toggle_reveal_bots across live play and showdown', async (t) => {
+  t.mock.timers.enable({ apis: ['setTimeout', 'Date'] });
   const host = new LocalClubHost({ seedDefaultBots: true, botThinkMs: 15 });
   try {
     let latestTable: ClientTableView | null = null;
     const conn = host.connect((msg) => {
       if (msg.type === 'table_state') latestTable = msg.state;
     });
-    await new Promise((r) => setTimeout(r, 20));
+    t.mock.timers.tick(20);
 
     conn.sendToServer({
       type: 'join_room',
@@ -532,7 +533,7 @@ test('LocalClubHost supports toggle_pause & toggle_reveal_bots across live play 
     const snapshotTurn = ctx.state.currentTurnPlayerId;
     const snapshotActions = ctx.state.currentHandActions.length;
 
-    await new Promise((r) => setTimeout(r, 80));
+    t.mock.timers.tick(80);
     assert.equal(ctx.state.currentTurnPlayerId, snapshotTurn, 'Bot must not act while paused');
     assert.equal(ctx.state.currentHandActions.length, snapshotActions);
     assert.ok((latestTable!.analytics.currentHandActions?.length ?? 0) >= 2);
@@ -546,7 +547,7 @@ test('LocalClubHost supports toggle_pause & toggle_reveal_bots across live play 
       if (ctx.state.currentTurnPlayerId === 'pause_hero') {
         conn.sendToServer({ type: 'player_action', action: { type: 'fold' } });
       }
-      await new Promise((r) => setTimeout(r, 30));
+      t.mock.timers.tick(ctx.state.allInRunout ? 1250 : 15);
     }
     assert.equal(ctx.state.phase, 'showdown');
     const botsAtEnd = latestTable!.players.filter((p) => p.isBot && p.inHand);
@@ -586,5 +587,133 @@ test('LocalClubHost supports toggle_pause & toggle_reveal_bots across live play 
     conn.close();
   } finally {
     host.disposeAllTimers();
+  }
+});
+
+test('freezeout preserves stacks after leaving, switching rooms, and restarting at zero', () => {
+  const storageDescriptor = Object.getOwnPropertyDescriptor(globalThis, 'localStorage');
+  const data = new Map<string, string>();
+  Object.defineProperty(globalThis, 'localStorage', {
+    configurable: true,
+    value: {
+      getItem: (key: string) => data.get(key) ?? null,
+      setItem: (key: string, value: string) => data.set(key, value),
+    },
+  });
+  let host = new LocalClubHost({ seedDefaultBots: false });
+  const join = (client: ReturnType<LocalClubHost['connect']>, id: string, roomId = 'NO_REBUY') =>
+    client.sendToServer({ type: 'join_room', roomId, playerId: id, playerName: id });
+
+  try {
+    const room = host.createRoom({
+      roomId: 'NO_REBUY', allowRebuy: false, smallBlind: 10, bigBlind: 20, startingChips: 2000,
+    });
+    assert.ok(room.ok);
+    const a = host.connect(() => {});
+    const b = host.connect(() => {});
+    join(a, 'a');
+    join(b, 'b');
+    a.sendToServer({ type: 'toggle_auto_next', enabled: false });
+    a.sendToServer({ type: 'start_hand' });
+    const { state } = room.ctx;
+    const currentId = state.currentTurnPlayerId!;
+    const actor = currentId === 'a' ? a : b;
+    const stack = () => state.players.find((p) => p.id === currentId)!.chips;
+    actor.sendToServer({ type: 'player_action', action: { type: 'fold' } });
+    assert.equal(stack(), 1990);
+    actor.sendToServer({ type: 'leave_room' });
+    join(actor, currentId);
+    assert.equal(stack(), 1990);
+    join(actor, currentId, 'CLUB01');
+    join(actor, currentId);
+    assert.equal(stack(), 1990);
+
+    state.players.find((p) => p.id === currentId)!.chips = 0;
+    actor.sendToServer({ type: 'leave_room' });
+    host.disposeAllTimers();
+    host = new LocalClubHost({ seedDefaultBots: false });
+    let restored: ClientTableView | undefined;
+    const afterRestart = host.connect((msg) => {
+      if (msg.type === 'table_state') restored = msg.state;
+    });
+    join(afterRestart, currentId);
+    assert.equal(restored?.allowRebuy, false);
+    assert.equal(restored?.players.find((p) => p.id === currentId)?.chips, 0);
+  } finally {
+    host.disposeAllTimers();
+    if (storageDescriptor) Object.defineProperty(globalThis, 'localStorage', storageDescriptor);
+    else Reflect.deleteProperty(globalThis, 'localStorage');
+  }
+});
+
+test('freezeout persists mid-hand human stack changes immediately without rewriting unchanged bot turns', () => {
+  const storageDescriptor = Object.getOwnPropertyDescriptor(globalThis, 'localStorage');
+  const data = new Map<string, string>();
+  let writeCount = 0;
+  Object.defineProperty(globalThis, 'localStorage', {
+    configurable: true,
+    value: {
+      getItem: (key: string) => data.get(key) ?? null,
+      setItem: (key: string, value: string) => {
+        writeCount += 1;
+        data.set(key, value);
+      },
+    },
+  });
+  let host = new LocalClubHost({ seedDefaultBots: false });
+  try {
+    const room = host.createRoom({
+      roomId: 'FRZ_MID',
+      allowRebuy: false,
+      smallBlind: 10,
+      bigBlind: 20,
+      startingChips: 2000,
+    });
+    if (!room.ok) throw new Error('Expected room creation to succeed');
+    const roomCtx = room.ctx;
+    const conn = host.connect(() => {});
+    conn.sendToServer({ type: 'join_room', roomId: 'FRZ_MID', playerId: 'hero', playerName: 'Hero' });
+    conn.sendToServer({ type: 'add_bot' });
+    conn.sendToServer({ type: 'start_hand' });
+
+    const { state } = roomCtx;
+    const heroSeat = state.players.find((p) => p.id === 'hero')!;
+    const botSeat = state.players.find((p) => p.isBot)!;
+    const savedBefore = JSON.parse(data.get('velvet_local_android_state_v1')!).savedHumanChipsByRoom.FRZ_MID.hero;
+    assert.equal(savedBefore, heroSeat.chips);
+
+    // If bot acts first, check or call so we deterministically verify an unchanged bot turn
+    // does not rewrite storage, and then verify hero's raise immediately persists the lower stack.
+    if (state.currentTurnPlayerId === botSeat.id) {
+      const writesBeforeBot = writeCount;
+      applyPlayerAction(state, botSeat.id, { type: 'call' });
+      (host as unknown as HostInternals).broadcastRoomState(roomCtx);
+      const phaseAfterBot: string = state.phase;
+      if (phaseAfterBot !== 'waiting' && phaseAfterBot !== 'showdown') {
+        assert.equal(writeCount, writesBeforeBot);
+      }
+    }
+
+    if (state.currentTurnPlayerId === 'hero') {
+      conn.sendToServer({ type: 'player_action', action: { type: 'raise', amount: 100 } });
+      const savedAfterBet = JSON.parse(data.get('velvet_local_android_state_v1')!).savedHumanChipsByRoom.FRZ_MID.hero;
+      assert.equal(savedAfterBet, heroSeat.chips);
+    }
+
+    if (state.phase !== 'waiting' && state.phase !== 'showdown' && state.currentTurnPlayerId === botSeat.id) {
+      const writesBeforeBot = writeCount;
+      applyPlayerAction(state, botSeat.id, { type: 'call' });
+      (host as unknown as HostInternals).broadcastRoomState(roomCtx);
+      const phaseAfterBot: string = state.phase;
+      if (phaseAfterBot !== 'waiting' && phaseAfterBot !== 'showdown') {
+        assert.equal(writeCount, writesBeforeBot);
+      }
+      const savedStill = JSON.parse(data.get('velvet_local_android_state_v1')!).savedHumanChipsByRoom.FRZ_MID.hero;
+      assert.equal(savedStill, heroSeat.chips);
+    }
+  } finally {
+    host.disposeAllTimers();
+    if (storageDescriptor) Object.defineProperty(globalThis, 'localStorage', storageDescriptor);
+    else Reflect.deleteProperty(globalThis, 'localStorage');
   }
 });

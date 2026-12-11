@@ -153,6 +153,18 @@ export class HoldemDatabase {
     }
   }
 
+  /** Reserve the next hand number above all records kept for this room code. */
+  public getRoomLastHandNumber(roomId: string): number {
+    if (this.closed) return 0;
+    const row = this.db.prepare(`
+      SELECT MAX(
+        COALESCE((SELECT MAX(hand_number) FROM hand_history WHERE room_id = ?), 0),
+        COALESCE((SELECT MAX(hand_number) FROM squid_settlements WHERE room_id = ?), 0)
+      ) AS last_hand
+    `).get(roomId, roomId) as { last_hand: number };
+    return row.last_hand;
+  }
+
   public recordHandHistory(roomId: string, record: HandReplayRecord, maxPerRoom: number = 100): void {
     if (this.closed) return;
     try {

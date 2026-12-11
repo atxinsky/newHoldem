@@ -154,7 +154,7 @@ export function ActionDock({
         disabled ? 'border-[#D4A853]/20 opacity-85' : 'border-[#D4A853]/30'
       }`}
     >
-      <div className="flex flex-wrap items-center justify-between gap-2">
+      <div className="flex flex-wrap items-center justify-between gap-1.5">
         <div className="flex items-center gap-2 text-xs">
           <span
             className={`h-1.5 w-1.5 rounded-full ${
@@ -178,7 +178,7 @@ export function ActionDock({
 
         {/* Standard Texas Hold'em pot-fraction sizing presets with exact amounts */}
         {raisePresets.length > 0 && (
-          <div className="flex flex-wrap items-center gap-1">
+          <div className="grid w-full auto-cols-fr grid-flow-col gap-1 sm:flex sm:w-auto sm:flex-wrap">
             {raisePresets.map((preset) => {
               const isSelected = clampedRaise === preset.amount;
               return (
@@ -186,9 +186,10 @@ export function ActionDock({
                   key={preset.id}
                   type="button"
                   disabled={disabled}
+                  aria-pressed={isSelected}
                   onClick={() => setRaiseAmount(preset.amount)}
-                  className={`touch-manipulation inline-flex items-center gap-1 rounded border ${
-                    touchFriendly ? 'px-2.5 py-1.5 text-xs' : 'px-2 py-1 text-[11px]'
+                  className={`touch-manipulation inline-flex min-w-0 flex-col justify-center items-center gap-0.5 rounded border sm:flex-row sm:gap-1 ${
+                    touchFriendly ? 'min-h-9 px-1 py-0.5 text-xs sm:px-2.5' : 'px-2 py-1 text-[11px]'
                   } font-medium transition-colors whitespace-nowrap shrink-0 disabled:opacity-45 disabled:cursor-not-allowed ${
                     preset.accent
                       ? isSelected
@@ -200,7 +201,7 @@ export function ActionDock({
                   }`}
                 >
                   <span>{preset.label}</span>
-                  <span className="font-mono-num text-[10px] opacity-75">
+                  <span className="font-mono-num text-[10px] tabular-nums opacity-75">
                     {preset.amount}
                   </span>
                 </button>
@@ -257,7 +258,7 @@ export function ActionDock({
                   onClick={() => setRaiseAmount((prev) => Math.max(min, prev - bigBlind))}
                   aria-label="减少 1 个大盲注"
                   className={`touch-manipulation flex ${
-                    touchFriendly ? 'h-10 w-10' : 'h-8 w-8'
+                    touchFriendly ? 'h-11 w-11' : 'h-8 w-8'
                   } shrink-0 items-center justify-center rounded border border-white/[0.1] bg-[#14191B] text-[#B8C2BD] hover:border-[#D4A853]/50 hover:text-white transition-colors disabled:opacity-45 disabled:cursor-not-allowed`}
                 >
                   <Minus className="h-3.5 w-3.5" aria-hidden="true" />
@@ -279,7 +280,7 @@ export function ActionDock({
                   onClick={() => setRaiseAmount((prev) => Math.min(max, prev + bigBlind))}
                   aria-label="增加 1 个大盲注"
                   className={`touch-manipulation flex ${
-                    touchFriendly ? 'h-10 w-10' : 'h-8 w-8'
+                    touchFriendly ? 'h-11 w-11' : 'h-8 w-8'
                   } shrink-0 items-center justify-center rounded border border-white/[0.1] bg-[#14191B] text-[#B8C2BD] hover:border-[#D4A853]/50 hover:text-white transition-colors disabled:opacity-45 disabled:cursor-not-allowed`}
                 >
                   <Plus className="h-3.5 w-3.5" aria-hidden="true" />

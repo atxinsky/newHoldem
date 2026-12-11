@@ -36,6 +36,8 @@ interface SeatNodeProps {
   nudgeFx?: SeatNudgeFx | null;
   isNewlyJoined?: boolean;
   compact?: boolean;
+  stripMode?: boolean;
+  inlineImpactBadge?: boolean;
   canRemoveBot?: boolean;
   syncedProfile?: ResolvedPlayerAvatarProfile | null;
   squidEnabled?: boolean;
@@ -72,6 +74,8 @@ export function SeatNode({
   nudgeFx = null,
   isNewlyJoined = false,
   compact = false,
+  stripMode = false,
+  inlineImpactBadge = false,
   canRemoveBot = false,
   syncedProfile = null,
   squidEnabled = false,
@@ -175,7 +179,7 @@ export function SeatNode({
     return (
       <div
         data-testid={`seat-${player.id}`}
-        className={`relative flex items-end justify-center gap-3 sm:gap-4 ${
+        className={`relative flex items-end justify-center gap-2 sm:gap-4 ${
           impactFx ? 'z-50' : ''
         } ${isNewlyJoined ? 'animate-seat-enter' : ''}`}
       >
@@ -207,7 +211,7 @@ export function SeatNode({
         <div
           data-seat-anchor={player.id}
           data-folded={isFolded ? 'true' : undefined}
-          className={`relative overflow-visible min-w-[196px] sm:min-w-[238px] rounded-md px-3 py-2.5 backdrop-blur-md transition-all ${
+          className={`relative overflow-visible min-w-0 w-[196px] sm:w-[238px] rounded-md px-2.5 sm:px-3 py-2.5 backdrop-blur-md transition-all ${
             impactFx ? 'z-50' : ''
           } ${
             isWinner
@@ -490,6 +494,8 @@ export function SeatNode({
     <div
       data-testid={`seat-${player.id}`}
       className={`relative flex flex-col items-center gap-1 transition-opacity duration-200 ${
+        stripMode ? 'shrink-0' : ''
+      } ${
         impactFx ? 'z-50' : ''
       } ${!player.connected && !player.isBot ? 'opacity-60' : ''} ${
         isNewlyJoined ? 'animate-seat-enter' : ''
@@ -499,8 +505,12 @@ export function SeatNode({
         data-seat-anchor={player.id}
         data-folded={isFolded ? 'true' : undefined}
         className={`relative overflow-visible ${impactFx ? 'z-50' : ''} ${
-          compact ? 'min-w-[152px] sm:min-w-[172px]' : 'min-w-[168px] sm:min-w-[206px]'
-        } rounded-md px-2.5 py-2 backdrop-blur-md transition-all ${
+          stripMode
+            ? 'w-[126px] shrink-0 px-2 py-1.5'
+            : compact
+              ? 'min-w-[152px] sm:min-w-[172px] px-2.5 py-1.5 sm:py-2'
+              : 'min-w-[168px] sm:min-w-[206px] px-2.5 py-2'
+        } rounded-md backdrop-blur-md transition-all ${
           isWinner
             ? 'border border-[#D4A853]/85 bg-[#121613]/92 animate-chip-impact'
             : isTurn
@@ -622,12 +632,14 @@ export function SeatNode({
         <div className="flex items-center gap-2.5">
           {/* Opponent Avatar: Clean portrait with zero overlapping corner clutter */}
           <div className="relative shrink-0 overflow-visible">
-            <AvatarImpactBubbleCanvas
-              event={impactFx}
-              playerId={player.id}
-              placement="opponent"
-              interactiveNonce={avatarHoverPulse}
-            />
+            {!inlineImpactBadge && (
+              <AvatarImpactBubbleCanvas
+                event={impactFx}
+                playerId={player.id}
+                placement="opponent"
+                interactiveNonce={avatarHoverPulse}
+              />
+            )}
             <button
               type="button"
               onMouseEnter={triggerAvatarRipple}
@@ -706,7 +718,26 @@ export function SeatNode({
                 {player.chips.toLocaleString()}
               </span>
 
-              {isFolded ? null : isTurn && secondsRemaining !== null ? (
+              {inlineImpactBadge && impactFx ? (
+                <span
+                  data-testid={`seat-inline-impact-${player.id}`}
+                  className={`inline-flex max-w-[92px] items-center truncate rounded border px-1.5 py-0.5 font-mono-num text-[10px] font-bold leading-none animate-chip-impact ${
+                    impactFx.kind === 'allin'
+                      ? 'border-[#EF4444]/70 bg-[#2B0D0F]/95 text-[#FFE4A0]'
+                      : impactFx.kind === 'pot_win'
+                        ? 'border-[#D4A853]/80 bg-[#241B0A]/95 text-[#FFEBA8]'
+                        : impactFx.kind === 'raise'
+                          ? 'border-[#D4A853]/65 bg-[#20160B]/95 text-[#F6DF9F]'
+                          : impactFx.kind === 'call'
+                            ? 'border-[#579D7E]/60 bg-[#0F1E18]/95 text-[#A7DFC4]'
+                            : impactFx.kind === 'fold'
+                              ? 'border-[#EF4444]/45 bg-[#211012]/95 text-[#FCA5A5]'
+                              : 'border-white/20 bg-[#141A1D]/95 text-[#DCE2DF]'
+                  }`}
+                >
+                  {impactFx.title}
+                </span>
+              ) : isFolded ? null : isTurn && secondsRemaining !== null ? (
                 <span className="inline-flex items-center gap-1 font-mono-num text-[11px] font-semibold">
                   {player.currentBet > 0 && (
                     <span className="font-normal text-[#9AA5A0]">注 {player.currentBet}</span>
@@ -784,10 +815,10 @@ export function SeatNode({
         ))}
 
       {/* Persistent Current-Street Action & Bet Pill (remains readable throughout the street) */}
-      {persistentActionText && (
+      {!stripMode && persistentActionText && (
         <div
           data-testid={`seat-street-action-${player.id}`}
-          className={`pointer-events-none inline-flex items-center gap-1.5 rounded-full border px-2.5 py-0.5 font-mono-num text-[10.5px] font-semibold shadow-[0_3px_10px_rgba(0,0,0,0.5)] backdrop-blur-sm ${persistentActionTone}`}
+          className={`pointer-events-none ${compact ? 'hidden sm:inline-flex' : 'inline-flex'} items-center gap-1.5 rounded-full border px-2.5 py-0.5 font-mono-num text-[10.5px] font-semibold shadow-[0_3px_10px_rgba(0,0,0,0.5)] backdrop-blur-sm ${persistentActionTone}`}
         >
           <span>{persistentActionText}</span>
           {player.currentBet > 0 && !persistentActionText.includes(String(player.currentBet)) && (
@@ -833,7 +864,7 @@ export function SeatNode({
             </span>
           )}
         </div>
-      ) : player.inHand && !player.folded && player.cardCount > 0 ? (
+      ) : !compact && player.inHand && !player.folded && player.cardCount > 0 ? (
         <div className="md:hidden flex items-center gap-0.5" aria-hidden="true">
           <div className="h-6 w-4 rounded-[3px] border border-[#D4A853]/50 bg-[#12382A]" />
           <div className="h-6 w-4 rounded-[3px] border border-[#D4A853]/50 bg-[#12382A]" />

@@ -1142,6 +1142,8 @@ export default function App() {
   };
 
   const use3D = isDesktop && !webglFailed && !prefer2DOverride;
+  const tabletopScene = !isLobby && foldLayout.isTabletop && foldLayout.hingeTopDp >= 180;
+
 
   const handleDismissInvite = useCallback(() => {
     setInvitedRoomId(null);
@@ -1183,13 +1185,16 @@ export default function App() {
     <div className="relative min-h-dvh bg-[#090B0C]">
       {/* Desktop (>=768px) Three.js 3D Poker Table; falls back cleanly to 2D if WebGL is unavailable */}
       {use3D && (
-        <div className="fixed inset-0 z-0">
+        <div
+          className="fixed inset-x-0 top-0 z-0"
+          style={{ height: tabletopScene ? foldLayout.hingeTopDp : '100dvh' }}
+        >
           <PokerScene3D
             table={table}
             myPlayerId={playerId}
             cameraPreset={cameraPreset}
             ambientOnly={isLobby}
-            isTabletop={foldLayout.isTabletop}
+            isTabletop={tabletopScene}
             nudgePulse={nudgePulse}
             onWebGlUnavailable={() => setWebglFailed(true)}
           />
@@ -1216,6 +1221,7 @@ export default function App() {
             muted={muted}
             bgmEnabled={bgmEnabled}
             isDesktop={use3D}
+            is3DActive={use3D}
             foldLayout={foldLayout}
             prefer2DOverride={prefer2DOverride}
             onTogglePrefer2D={() => setPrefer2DOverride((prev) => !prev)}

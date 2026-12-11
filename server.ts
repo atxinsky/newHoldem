@@ -27,7 +27,7 @@ import { registerGtoAndPersonaRoutes } from "./server/http/gtoRoutes";
 import { LeaderboardStore, type LeaderboardMode } from "./server/leaderboard";
 import { SessionOpponentProfiler } from "./server/opponentProfiler";
 import { SlidingWindowRateLimiter } from "./server/rateLimiter";
-import { authorizeRoomDeletion, secretsMatch } from "./server/roomAuth";
+import { authorizeRoomDeletion, authorizeSeatClaim, secretsMatch } from "./server/roomAuth";
 import { buildSessionReviewSummary } from "./src/shared/sessionReview";
 import {
   addPlayerToTable,
@@ -312,6 +312,7 @@ function ensureDefaultClubRoom(): RoomContext {
       handRecordedForHandNumber: 0,
       opponentProfiler: new SessionOpponentProfiler(),
     };
+    ctx.state.handNumber = sharedDb.getRoomLastHandNumber("CLUB01");
     const savedSettlements = sharedDb.getRoomSquidSettlements("CLUB01", 20);
     if (savedSettlements.length > 0) {
       ctx.state.squidGame.settlementHistory = savedSettlements;
@@ -422,6 +423,7 @@ function createCustomRoom(params: {
     handRecordedForHandNumber: 0,
     opponentProfiler: new SessionOpponentProfiler(),
   };
+  ctx.state.handNumber = sharedDb.getRoomLastHandNumber(id);
   rooms.set(id, ctx);
   return { ok: true, ctx };
 }
@@ -1303,18 +1305,6 @@ function recordMidHandDeparture(ctx: RoomContext, playerId: string): void {
   });
 }
 
-function rememberDepartedPlayerChips(ctx: RoomContext, playerId: string): void {
-  if (ctx.state.allowRebuy) return;
-  const player = ctx.state.players.find((p) => p.id === playerId);
-  if (!player || player.isBot) return;
-  const remaining = Math.max(0, Math.floor(player.chips));
-  ctx.departedChips.set(playerId, remaining);
-  const uid = ctx.playerUids.get(playerId);
-  if (uid) {
-    ctx.departedChips.set(`uid:${uid}`, remaining);
-  }
-}
-
 function persistNewestSquidSettlementIfTrigger(
   ctx: RoomContext,
   beforeLen: number,
@@ -1338,7 +1328,13 @@ function removePlayerAndPersistSquidLeave(
 ): void {
   const beforeLen = ctx.state.squidGame.settlementHistory.length;
   const beforeTopTs = ctx.state.squidGame.settlementHistory[0]?.timestamp ?? 0;
-  removePlayerFromTable(ctx.state, playerId);
+  const player = ctx.state.players.find((p) => p.id === playerId);
+  if (!player) return;
+  const finalChips = removePlayerFromTable(ctx.state, playerId);
+  if (!ctx.state.allowRebuy && !player.isBot && finalChips !== undefined) {
+    const uid = ctx.playerUids.get(playerId);
+    ctx.departedChips.set(uid ? `uid:${uid}` : `player:${playerId}`, finalChips);
+  }
   persistNewestSquidSettlementIfTrigger(ctx, beforeLen, beforeTopTs, "player_leave");
 }
 
@@ -1372,10 +1368,7 @@ function cleanupPlayerFromCurrentRoom(
 
   if (immediate) {
     recordMidHandDeparture(ctx, playerId);
-    rememberDepartedPlayerChips(ctx, playerId);
     removePlayerAndPersistSquidLeave(ctx, playerId);
-    ctx.seatSecrets.delete(playerId);
-    ctx.playerUids.delete(playerId);
     ctx.consecutiveTimeouts.delete(playerId);
     ctx.opponentProfiler.resetPlayer(playerId);
     if (ctx.state.players.every((p) => p.isBot) && ctx.botTimer) {
@@ -1403,10 +1396,7 @@ function cleanupPlayerFromCurrentRoom(
       );
       if (stillDisconnected) {
         recordMidHandDeparture(ctx, playerId);
-        rememberDepartedPlayerChips(ctx, playerId);
         removePlayerAndPersistSquidLeave(ctx, playerId);
-        ctx.seatSecrets.delete(playerId);
-        ctx.playerUids.delete(playerId);
         ctx.consecutiveTimeouts.delete(playerId);
         ctx.opponentProfiler.resetPlayer(playerId);
         broadcastRoomState(ctx);
@@ -2191,7 +2181,7 @@ async function startServer() {
             sendJson(ws, { type: "error", message: "请输入有效的玩家昵称" });
             return;
           }
-          if (cleanId.startsWith("bot_")) {
+          if (cleanId.startsWith("bot_") || Object.hasOwn(Object.prototype, cleanId)) {
             sendJson(ws, { type: "error", message: "无效的玩家身份标识" });
             return;
           }
@@ -2214,18 +2204,36 @@ async function startServer() {
               ? authStore.verifySessionToken(msg.authToken)
               : null;
           const verifiedUid = verifiedAccount?.uid ?? null;
-          session.verifiedUid = verifiedUid;
 
           const incomingSecret =
             typeof msg.seatSecret === "string"
               ? msg.seatSecret.trim().slice(0, 64)
               : "";
 
-          // Deduplicate same authenticated user re-entering from another tab/device with a different playerId
           let existingPlayer = ctx.state.players.find((p) => p.id === cleanId);
-          if (!existingPlayer && verifiedUid) {
+          const storedSecret = ctx.seatSecrets.get(cleanId);
+          const storedUid = ctx.playerUids.get(cleanId);
+          const claim = authorizeSeatClaim({
+            reserved: Boolean(existingPlayer) || Object.hasOwn(ctx.state.playerStats, cleanId),
+            sameConnection: session.roomId === targetRoomId && session.playerId === cleanId,
+            storedSecret,
+            storedUid,
+            providedSecret: incomingSecret,
+            verifiedUid,
+          });
+          if (!claim.allowed) {
+            sendJson(ws, {
+              type: "error",
+              message: "无法验证该座位的归属，请使用原设备或账号重新加入",
+            });
+            return;
+          }
+
+          // The account owner may move an existing seat between its own devices.
+          const ownerUid = verifiedUid ?? storedUid ?? null;
+          if (!existingPlayer && ownerUid) {
             const sameAccountSeat = ctx.state.players.find(
-              (p) => !p.isBot && ctx.playerUids.get(p.id) === verifiedUid,
+              (p) => !p.isBot && ctx.playerUids.get(p.id) === ownerUid,
             );
             if (sameAccountSeat) {
               const oldId = sameAccountSeat.id;
@@ -2256,16 +2264,15 @@ async function startServer() {
                   ctx.seatSecrets.set(cleanId, incomingSecret);
                 }
                 ctx.playerUids.delete(oldId);
-                ctx.playerUids.set(cleanId, verifiedUid);
+                ctx.playerUids.set(cleanId, ownerUid);
                 const prevTimeouts = ctx.consecutiveTimeouts.get(oldId);
                 ctx.consecutiveTimeouts.delete(oldId);
                 if (prevTimeouts !== undefined) {
                   ctx.consecutiveTimeouts.set(cleanId, prevTimeouts);
                 }
-                const prevDeparted = ctx.departedChips.get(oldId);
-                if (prevDeparted !== undefined) {
-                  ctx.departedChips.delete(oldId);
-                  ctx.departedChips.set(cleanId, prevDeparted);
+                ctx.departedChips.delete(`player:${oldId}`);
+                if (session.roomId === targetRoomId && session.playerId === oldId) {
+                  session.playerId = cleanId;
                 }
                 existingPlayer = sameAccountSeat;
               }
@@ -2277,61 +2284,19 @@ async function startServer() {
             return;
           }
 
-          const storedSecret = ctx.seatSecrets.get(cleanId);
-
-          if (existingPlayer) {
-            const sameVerifiedOwner =
-              Boolean(verifiedUid) &&
-              ctx.playerUids.get(cleanId) === verifiedUid;
-            if (
-              storedSecret &&
-              !sameVerifiedOwner &&
-              !secretsMatch(storedSecret, incomingSecret)
-            ) {
-              sendJson(ws, {
-                type: "error",
-                message: "该座位已被其他会话占用",
-              });
-              return;
-            }
-            if (!storedSecret && !sameVerifiedOwner) {
-              for (const other of sessions.values()) {
-                if (
-                  other !== session &&
-                  other.ws.readyState === WebSocket.OPEN &&
-                  other.roomId === targetRoomId &&
-                  other.playerId === cleanId
-                ) {
-                  sendJson(ws, {
-                    type: "error",
-                    message: "该玩家已在牌桌在线，请勿重复登录",
-                  });
-                  return;
-                }
-              }
-            } else {
-              for (const other of sessions.values()) {
-                if (
-                  other !== session &&
-                  other.roomId === targetRoomId &&
-                  other.playerId === cleanId
-                ) {
-                  other.roomId = null;
-                  other.playerId = null;
-                  try {
-                    other.ws.terminate();
-                  } catch {
-                    // Ignore already-closed zombie socket
-                  }
-                }
-              }
-              if (sameVerifiedOwner && incomingSecret) {
-                ctx.seatSecrets.set(cleanId, incomingSecret);
+          if (existingPlayer && claim.verifiedOwner) {
+            for (const other of sessions.values()) {
+              if (other !== session && other.roomId === targetRoomId && other.playerId === cleanId) {
+                other.roomId = null;
+                other.playerId = null;
+                other.ws.terminate();
               }
             }
           }
 
-          if (session.roomId && session.roomId !== targetRoomId) {
+          if (session.roomId && !(
+            session.roomId === targetRoomId && session.playerId === cleanId
+          )) {
             cleanupPlayerFromCurrentRoom(session, true);
           }
 
@@ -2420,11 +2385,10 @@ async function startServer() {
             explicitLevel: lbProfile.level,
           }).level;
 
+          const guestStackKey = `player:${cleanId}`;
+          const ownerStackKey = ownerUid ? `uid:${ownerUid}` : guestStackKey;
           const rememberedChips = !ctx.state.allowRebuy
-            ? (ctx.departedChips.get(cleanId) ??
-              (verifiedUid
-                ? ctx.departedChips.get(`uid:${verifiedUid}`)
-                : undefined))
+            ? ctx.departedChips.get(ownerStackKey) ?? ctx.departedChips.get(guestStackKey)
             : undefined;
 
           const res = addPlayerToTable(ctx.state, {
@@ -2447,11 +2411,13 @@ async function startServer() {
             return;
           }
 
-          if (incomingSecret && !ctx.seatSecrets.has(cleanId)) {
+          ctx.departedChips.delete(ownerStackKey);
+          ctx.departedChips.delete(guestStackKey);
+          if (incomingSecret && (!storedSecret || claim.sameAccount)) {
             ctx.seatSecrets.set(cleanId, incomingSecret);
           }
-          if (verifiedUid) {
-            ctx.playerUids.set(cleanId, verifiedUid);
+          if (ownerUid) {
+            ctx.playerUids.set(cleanId, ownerUid);
           }
           const warmStats =
             verifiedAccount?.behaviorStats ?? lbProfile.behaviorStats ?? null;
@@ -2462,6 +2428,7 @@ async function startServer() {
 
           session.roomId = targetRoomId;
           session.playerId = cleanId;
+          session.verifiedUid = verifiedUid;
           broadcastRoomState(ctx);
           sendJson(ws, {
             type: "chat_history",

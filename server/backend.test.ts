@@ -1,5 +1,8 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
+import { mkdtempSync, rmSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
 import { EmailAuthStore } from './authStore';
 import { HoldemDatabase } from './db';
 import { evaluateGtoSpot } from './gtoCoach';
@@ -518,5 +521,42 @@ test('SQLite squid_settlements persists transactionally, enforces uniqueness ide
     assert.equal(loadedWithManual[0].handNumber, 9);
   } finally {
     db.close();
+  }
+});
+
+test('reopening the same room continues above its durable hand numbers', () => {
+  const dir = mkdtempSync(join(tmpdir(), 'holdem-history-'));
+  const dbPath = join(dir, 'holdem.sqlite');
+  const roomId = 'REOPEN';
+  const recordHand = (db: HoldemDatabase, now: number) => {
+    const table = createTableState(roomId, 10, 20, 2000);
+    table.handNumber = db.getRoomLastHandNumber(roomId);
+    for (const id of ['a', 'b']) addPlayerToTable(table, { id, name: id });
+    assert.ok(startNewHand(table, () => 0.45, now).ok);
+    assert.ok(applyPlayerAction(table, table.currentTurnPlayerId!, { type: 'fold' }, now + 1).ok);
+    persistCompletedHandRecord(db, roomId, table.handHistory, table.handNumber);
+    return table;
+  };
+
+  let db = new HoldemDatabase({ dbPath });
+  try {
+    assert.equal(recordHand(db, 1000).handNumber, 1);
+    db.close();
+    db = new HoldemDatabase({ dbPath });
+    const second = recordHand(db, 2000);
+    assert.equal(second.handNumber, 2);
+    const replay = resolveCompletedHandRecord(second.handHistory, 2)!;
+    replay.players[0].revealed = true;
+    persistCompletedHandRecord(db, roomId, second.handHistory, 2);
+    assert.deepEqual(
+      db.getRoomHandHistory(roomId).map(({ handNumber, timestamp }) => [handNumber, timestamp]),
+      [[2, 2001], [1, 1001]]
+    );
+    assert.ok(db.getRoomHandHistory(roomId)[0].players[0].revealed);
+    db.close();
+    assert.equal(db.getRoomLastHandNumber(roomId), 0);
+  } finally {
+    db.close();
+    rmSync(dir, { recursive: true, force: true });
   }
 });

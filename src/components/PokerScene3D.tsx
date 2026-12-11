@@ -245,11 +245,11 @@ function getCameraGoal(
     };
   }
   if (isTabletop) {
-    // Flex / Tabletop posture: lift camera and shift target downward so full table sits cleanly in upper half above hinge
+    // The scene is confined to the upper pane. Aim cleanly below the HUD and single-row opponent strip.
     return {
-      pos: new THREE.Vector3(0, 7.6, 7.4),
-      target: new THREE.Vector3(0, -0.45, 0.25),
-      fov: 46,
+      pos: new THREE.Vector3(0, 7.8, 7.2),
+      target: new THREE.Vector3(0, 0.35, -0.15),
+      fov: 44,
     };
   }
   if (preset === 'overhead') {
@@ -373,7 +373,7 @@ function PokerScene3DInner({
     renderer.setPixelRatio(isSoftwareGl ? 1 : Math.min(window.devicePixelRatio, 2));
     renderer.setSize(width, height);
     renderer.shadowMap.enabled = !isSoftwareGl;
-    renderer.shadowMap.type = THREE.PCFSoftShadowMap;
+    renderer.shadowMap.type = THREE.PCFShadowMap;
     renderer.shadowMap.autoUpdate = false;
     renderer.shadowMap.needsUpdate = true;
     renderer.domElement.style.display = 'block';
@@ -1518,7 +1518,9 @@ function PokerScene3DInner({
       renderer.setSize(w, h);
       cameraGoalFnRef.current?.();
     };
-    window.addEventListener('resize', onResize);
+    const resizeObserver = typeof ResizeObserver === 'undefined' ? null : new ResizeObserver(onResize);
+    if (resizeObserver) resizeObserver.observe(container);
+    else window.addEventListener('resize', onResize);
 
     const startTimeMs = performance.now();
     let lastTimeMs = startTimeMs;
@@ -1933,7 +1935,8 @@ function PokerScene3DInner({
       disposed = true;
       cancelAnimationFrame(frameId);
       clearTimeout(softwareTimerId);
-      window.removeEventListener('resize', onResize);
+      if (resizeObserver) resizeObserver.disconnect();
+      else window.removeEventListener('resize', onResize);
       document.removeEventListener('visibilitychange', onVisibilityChange);
       renderer.domElement.removeEventListener('webglcontextlost', onContextLost);
       renderer.domElement.removeEventListener('webglcontextrestored', onContextRestored);

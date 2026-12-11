@@ -7,6 +7,8 @@ import {
   EyeOff,
   History,
   LogOut,
+  MessageCircle,
+  MoreHorizontal,
   Music,
   Pause,
   Play,
@@ -58,7 +60,6 @@ import {
   type BotChatConfigRequest,
   type SettingsTab,
 } from './BlindSettingsModal';
-import { ChipStackVisual2D } from './ChipStack2D';
 import { type SessionReviewFetchResult, HandReviewModal } from './HandReviewModal';
 import { PlayerProfileModal } from './PlayerProfileModal';
 import { PlayingCard } from './PlayingCard';
@@ -83,6 +84,7 @@ interface PokerTableProps {
   muted: boolean;
   bgmEnabled: boolean;
   isDesktop?: boolean;
+  is3DActive?: boolean;
   foldLayout?: FoldableLayoutState;
   prefer2DOverride?: boolean;
   onTogglePrefer2D?: () => void;
@@ -151,6 +153,7 @@ export function PokerTable({
   muted,
   bgmEnabled,
   isDesktop = true,
+  is3DActive = isDesktop,
   foldLayout,
   prefer2DOverride = false,
   onTogglePrefer2D,
@@ -199,6 +202,8 @@ export function PokerTable({
     nonce: number;
   } | null>(null);
   const [lastSeenCount, setLastSeenCount] = useState(0);
+  const [moreMenuOpen, setMoreMenuOpen] = useState(false);
+  const moreMenuRef = useRef<HTMLDivElement | null>(null);
 
   const [impactFxMap, setImpactFxMap] = useState<Record<string, AvatarImpactEvent>>({});
   const [nudgeFxMap, setNudgeFxMap] = useState<Record<string, SeatNudgeFx>>({});
@@ -498,10 +503,10 @@ export function PokerTable({
     let nextExpiry = Infinity;
     for (const msg of chatMessages) {
       const bubbleExp = msg.createdAt + CHAT_BUBBLE_TTL_MS;
+      const whisperExp = msg.createdAt + CHAT_WHISPER_TTL_MS;
       if (bubbleExp > current && bubbleExp < nextExpiry) {
         nextExpiry = bubbleExp;
       }
-      const whisperExp = msg.createdAt + CHAT_WHISPER_TTL_MS;
       if (whisperExp > current && whisperExp < nextExpiry) {
         nextExpiry = whisperExp;
       }
@@ -514,6 +519,14 @@ export function PokerTable({
 
   const activeBubbles = useMemo(
     () => getActiveBubbleMap(chatMessages, chatNow, CHAT_BUBBLE_TTL_MS),
+    [chatMessages, chatNow]
+  );
+
+  const whisperMessages = useMemo(
+    () =>
+      chatMessages
+        .filter((m) => chatNow - m.createdAt <= CHAT_WHISPER_TTL_MS)
+        .slice(-2),
     [chatMessages, chatNow]
   );
 
@@ -789,26 +802,87 @@ export function PokerTable({
     return '发牌中…';
   }, [table.allInRunout, table.phase, table.players.length, table.winners, activeTurnPlayer]);
 
-  const isTabletopSplit = Boolean(
-    foldLayout?.isTabletop && foldLayout.hingeTopDp >= 180
+  const hingeTop = foldLayout?.hingeTopDp ?? 0;
+  const hingeBottom = Math.max(hingeTop, foldLayout?.hingeBottomDp ?? 0);
+  const isTabletopSplit = Boolean(foldLayout?.isTabletop && hingeTop >= 180);
+  const effectiveWidth = foldLayout?.widthDp ?? (isDesktop ? 1280 : 390);
+  const isWideDesktop = Boolean(
+    isDesktop &&
+      !foldLayout?.isAndroidApp &&
+      !foldLayout?.isFoldable &&
+      !isTabletopSplit &&
+      effectiveWidth >= 1024
   );
-  const topSplitStyle = isTabletopSplit
-    ? { maxHeight: `${foldLayout!.hingeTopDp}px` }
+  const show3DTable = Boolean(is3DActive);
+  const useInlineImpactFx = isTabletopSplit || (!isDesktop && opponents.length >= 4);
+  const tabletopRows = isTabletopSplit
+    ? {
+        gridTemplateRows: `minmax(0, calc(${hingeTop}px - 3.5rem - var(--fold-inset-top))) minmax(0, 1fr)`,
+        rowGap: `${hingeBottom - hingeTop}px`,
+      }
     : undefined;
-  const bottomSplitStyle = isTabletopSplit
-    ? { marginTop: 'auto', paddingBottom: 'var(--fold-inset-bottom)' }
-    : { paddingBottom: 'var(--fold-inset-bottom)' };
+
+  useEffect(() => {
+    if (isWideDesktop) {
+      setMoreMenuOpen(false);
+    }
+  }, [isWideDesktop]);
+
+  useEffect(() => {
+    if (!moreMenuOpen) return;
+    const handlePointerDown = (event: PointerEvent) => {
+      if (
+        moreMenuRef.current &&
+        event.target instanceof Node &&
+        !moreMenuRef.current.contains(event.target)
+      ) {
+        setMoreMenuOpen(false);
+      }
+    };
+    const handleKeyDown = (event: KeyboardEvent) => {
+      if (event.key === 'Escape') {
+        event.preventDefault();
+        setMoreMenuOpen(false);
+      }
+    };
+    document.addEventListener('pointerdown', handlePointerDown);
+    window.addEventListener('keydown', handleKeyDown);
+    return () => {
+      document.removeEventListener('pointerdown', handlePointerDown);
+      window.removeEventListener('keydown', handleKeyDown);
+    };
+  }, [moreMenuOpen]);
+
+  const handleToggleAnalytics = () => {
+    if (!analyticsOpen) {
+      setRequestedAnalyticsTab((prev) => ({
+        tab: 'trends',
+        nonce: (prev?.nonce ?? 0) + 1,
+      }));
+    }
+    setAnalyticsOpen((prev) => !prev);
+  };
+
+  const handleOpenBrowseReview = () => {
+    setHandReviewMode('browse');
+    setHandReviewOpen(true);
+  };
+
+  const handleOpenBlindSettings = () => {
+    setSettingsInitialTab('blinds');
+    setBlindModalOpen(true);
+  };
 
   return (
-    <div className="pointer-events-none relative z-10 flex min-h-dvh flex-col justify-between text-[#F3F1EC]">
-      {/* Slim Perimeter Top Bar (clean unboxed luxury nav, zero duplicate chat/emoji buttons) */}
+    <div className="pointer-events-none relative z-10 flex h-dvh min-h-0 flex-col text-[#F3F1EC]">
       <header
         style={{
-          paddingTop: 'calc(0.5rem + var(--fold-inset-top))',
-          paddingLeft: 'calc(0.75rem + var(--fold-inset-left))',
-          paddingRight: 'calc(0.75rem + var(--fold-inset-right))',
+          height: 'calc(3.5rem + var(--fold-inset-top))',
+          paddingTop: 'var(--fold-inset-top)',
+          paddingLeft: 'max(0.75rem, var(--fold-inset-left))',
+          paddingRight: 'max(0.75rem, var(--fold-inset-right))',
         }}
-        className="pointer-events-auto flex items-center justify-between gap-2 border-b border-white/[0.06] bg-[#0A0C0E]/82 backdrop-blur-md py-2 sm:gap-4 sm:px-6"
+        className="pointer-events-auto z-50 flex shrink-0 items-center justify-between gap-1.5 border-b border-white/[0.06] bg-[#0A0C0E]/92 backdrop-blur-md sm:gap-4"
       >
         <div className="flex items-center gap-2 sm:gap-3 min-w-0">
           <button
@@ -816,7 +890,7 @@ export function PokerTable({
             data-testid="leave-table-btn"
             onClick={handleRequestLeave}
             aria-label="退出房间"
-            className="touch-manipulation flex h-8 items-center gap-1.5 px-1.5 text-xs text-[#9BA6A1] hover:text-white transition-colors whitespace-nowrap shrink-0 cursor-pointer"
+            className="touch-manipulation flex h-11 min-w-8 items-center gap-1.5 text-xs text-[#9BA6A1] hover:text-white transition-colors whitespace-nowrap shrink-0 cursor-pointer"
           >
             <LogOut className="h-3.5 w-3.5" aria-hidden="true" />
             <span className="hidden sm:inline">离桌</span>
@@ -825,7 +899,7 @@ export function PokerTable({
           <span aria-hidden="true" className="h-3.5 w-px bg-white/[0.09] hidden sm:inline-block" />
 
           <div className="flex items-center gap-1.5 sm:gap-2.5 text-xs min-w-0">
-            <span className="font-mono-num font-semibold tracking-wider text-[#E5C989] whitespace-nowrap truncate max-w-[74px] sm:max-w-none">
+            <span className="font-mono-num font-semibold tracking-wide text-[#E5C989] whitespace-nowrap truncate max-w-[64px] sm:max-w-none">
               {table.roomId}
             </span>
             <span aria-hidden="true" className="text-white/15 hidden sm:inline">·</span>
@@ -837,7 +911,7 @@ export function PokerTable({
                 setBlindModalOpen(true);
               }}
               title="查看或调整牌桌盲注与设置"
-              className="touch-manipulation inline-flex items-center gap-1 font-mono-num text-[11px] sm:text-xs text-[#CBD3CF] hover:text-[#F0DFB3] transition-colors whitespace-nowrap shrink-0"
+              className="touch-manipulation inline-flex h-11 items-center gap-1 font-mono-num text-[11px] sm:text-xs text-[#CBD3CF] hover:text-[#F0DFB3] transition-colors whitespace-nowrap shrink-0"
             >
               <span className="hidden sm:inline text-[#7D8883]">盲注</span>
               <span>
@@ -878,26 +952,31 @@ export function PokerTable({
                 </span>
               </>
             )}
-          </div>
-
-          <button
-            type="button"
-            onClick={handleCopyInvite}
-            aria-label="复制邀请链接"
-            className="touch-manipulation flex h-7 items-center gap-1 px-1.5 text-xs text-[#939E99] hover:text-white transition-colors whitespace-nowrap shrink-0"
-          >
-            {copied ? (
+            {isWideDesktop && (
               <>
-                <Check className="h-3.5 w-3.5 text-[#34D399]" aria-hidden="true" />
-                <span className="text-[#34D399] hidden sm:inline">已复制</span>
-              </>
-            ) : (
-              <>
-                <Copy className="h-3.5 w-3.5" aria-hidden="true" />
-                <span className="hidden sm:inline">邀请</span>
+                <span aria-hidden="true" className="text-white/15 hidden lg:inline">·</span>
+                <button
+                  type="button"
+                  onClick={handleCopyInvite}
+                  aria-label="复制邀请链接"
+                  className="touch-manipulation inline-flex h-9 items-center gap-1 text-xs text-[#939E99] hover:text-white transition-colors whitespace-nowrap shrink-0 cursor-pointer"
+                >
+                  {copied ? (
+                    <>
+                      <Check className="h-3.5 w-3.5 text-[#34D399]" aria-hidden="true" />
+                      <span className="text-[#34D399]">已复制</span>
+                    </>
+                  ) : (
+                    <>
+                      <Copy className="h-3.5 w-3.5" aria-hidden="true" />
+                      <span>邀请</span>
+                    </>
+                  )}
+                </button>
               </>
             )}
-          </button>
+          </div>
+
         </div>
 
         <div className="hidden xl:block font-display text-xs tracking-[0.2em] text-[#7D8782]/80 uppercase select-none">
@@ -905,7 +984,7 @@ export function PokerTable({
         </div>
 
         {/* Clean Unboxed Right Controls */}
-        <nav aria-label="牌桌工具" className="flex items-center gap-1 sm:gap-3 shrink-0">
+        <nav aria-label="牌桌工具" className="flex items-center gap-1 sm:gap-2.5 shrink-0">
           {canTogglePause && onTogglePause && (
             <button
               type="button"
@@ -914,7 +993,7 @@ export function PokerTable({
               onClick={() => onTogglePause(!table.isPaused)}
               aria-pressed={table.isPaused}
               title={table.isPaused ? '继续牌局 [P]' : '暂停牌局以便回看过程 [P]'}
-              className={`touch-manipulation inline-flex h-8 items-center gap-1 rounded border px-2.5 text-xs font-medium transition-colors whitespace-nowrap shrink-0 cursor-pointer disabled:opacity-45 disabled:cursor-not-allowed ${
+              className={`touch-manipulation inline-flex h-9 sm:h-8 items-center gap-1 rounded border px-2 text-xs font-medium transition-colors whitespace-nowrap shrink-0 cursor-pointer disabled:opacity-45 disabled:cursor-not-allowed ${
                 table.isPaused
                   ? 'border-[#D4A853] bg-[#D4A853] font-bold text-[#0F1210] hover:bg-[#E1B968]'
                   : 'border-white/[0.14] bg-[#121619]/90 text-[#E5E2D9] hover:border-[#D4A853]/60 hover:text-[#F5E4B8]'
@@ -934,192 +1013,394 @@ export function PokerTable({
             </button>
           )}
 
-          {isHost && onToggleRevealBots && hasAnyBots && (
-            <button
-              type="button"
-              data-testid="toggle-reveal-bots-btn"
-              disabled={isReconnecting}
-              onClick={() => onToggleRevealBots(!table.revealBotsOnShowdown)}
-              aria-pressed={table.revealBotsOnShowdown}
-              title={
-                table.revealBotsOnShowdown
-                  ? '已开启局后自动亮出 AI 底牌（点击关闭）'
-                  : '已关闭局后亮出 AI 底牌（点击开启）'
-              }
-              className={`touch-manipulation inline-flex h-8 items-center gap-1 rounded border px-2 text-xs font-medium transition-colors whitespace-nowrap shrink-0 cursor-pointer disabled:opacity-45 disabled:cursor-not-allowed ${
-                table.revealBotsOnShowdown
-                  ? 'border-[#D4A853]/55 bg-[#1B160C]/90 text-[#F2DFAA] hover:border-[#D4A853]'
-                  : 'border-white/[0.12] bg-[#121619]/90 text-[#8E9893] hover:text-white'
-              }`}
-            >
-              {table.revealBotsOnShowdown ? (
-                <Eye className="h-3.5 w-3.5 text-[#D4A853]" aria-hidden="true" />
-              ) : (
-                <EyeOff className="h-3.5 w-3.5" aria-hidden="true" />
+          {isWideDesktop ? (
+            <>
+              {isHost && onToggleRevealBots && hasAnyBots && (
+                <button
+                  type="button"
+                  data-testid="toggle-reveal-bots-btn"
+                  disabled={isReconnecting}
+                  onClick={() => onToggleRevealBots(!table.revealBotsOnShowdown)}
+                  aria-pressed={table.revealBotsOnShowdown}
+                  title={
+                    table.revealBotsOnShowdown
+                      ? '已开启局后自动亮出 AI 底牌（点击关闭）'
+                      : '已关闭局后亮出 AI 底牌（点击开启）'
+                  }
+                  className={`touch-manipulation inline-flex h-8 items-center gap-1 rounded border px-2 text-xs font-medium transition-colors whitespace-nowrap shrink-0 cursor-pointer disabled:opacity-45 disabled:cursor-not-allowed ${
+                    table.revealBotsOnShowdown
+                      ? 'border-[#D4A853]/55 bg-[#1B160C]/90 text-[#F2DFAA] hover:border-[#D4A853]'
+                      : 'border-white/[0.12] bg-[#121619]/90 text-[#8E9893] hover:text-white'
+                  }`}
+                >
+                  {table.revealBotsOnShowdown ? (
+                    <Eye className="h-3.5 w-3.5 text-[#D4A853]" aria-hidden="true" />
+                  ) : (
+                    <EyeOff className="h-3.5 w-3.5" aria-hidden="true" />
+                  )}
+                  <span>{table.revealBotsOnShowdown ? '揭底AI' : '揭底关'}</span>
+                </button>
               )}
-              <span className="hidden sm:inline">
-                {table.revealBotsOnShowdown ? '揭底AI' : '揭底关'}
-              </span>
-            </button>
+
+              {isDesktop && (
+                <button
+                  type="button"
+                  data-testid="camera-toggle-btn"
+                  onClick={onToggleCameraPreset}
+                  aria-label={cameraPreset === 'classic' ? '切换俯瞰视角' : '切换经典视角'}
+                  className="touch-manipulation h-8 px-2 text-xs text-[#B5C0BA] hover:text-white transition-colors whitespace-nowrap cursor-pointer"
+                >
+                  {cameraPreset === 'classic' ? '俯瞰视角' : '经典视角'}
+                </button>
+              )}
+
+              {hasCompletedHands && (
+                <button
+                  type="button"
+                  data-testid="open-hand-review-btn"
+                  disabled={isReconnecting}
+                  onClick={handleOpenBrowseReview}
+                  aria-label="打开本场复盘"
+                  className="touch-manipulation h-8 px-2 text-xs text-[#E4CB96] hover:text-[#F5E4B8] transition-colors whitespace-nowrap cursor-pointer disabled:opacity-45 disabled:cursor-not-allowed"
+                >
+                  复盘
+                  <span className="ml-1 font-mono-num text-[11px] text-[#9A9388]">
+                    {completedHeroHands}
+                  </span>
+                </button>
+              )}
+
+              <button
+                type="button"
+                onClick={handleToggleAnalytics}
+                aria-label={analyticsOpen ? '收起牌局数据' : '打开牌局数据与局内排行'}
+                aria-expanded={analyticsOpen}
+                data-testid="toggle-analytics-btn"
+                className={`touch-manipulation h-8 px-2 text-xs transition-colors whitespace-nowrap cursor-pointer ${
+                  analyticsOpen
+                    ? 'text-[#F0DFB3] font-medium'
+                    : 'text-[#B5C0BA] hover:text-white'
+                }`}
+              >
+                数据
+              </button>
+
+              <button
+                type="button"
+                data-testid="open-table-settings-btn"
+                onClick={handleOpenBlindSettings}
+                aria-label="打开牌桌设置"
+                className="touch-manipulation inline-flex h-8 items-center gap-1 px-2 text-xs text-[#B5C0BA] hover:text-[#F0DFB3] transition-colors whitespace-nowrap cursor-pointer"
+              >
+                <SlidersHorizontal className="h-3.5 w-3.5 text-[#C8A153]" aria-hidden="true" />
+                <span>设置</span>
+              </button>
+
+              <span aria-hidden="true" className="h-3.5 w-px bg-white/[0.1]" />
+
+              <div className="flex items-center gap-1">
+                <button
+                  type="button"
+                  data-testid="toggle-bgm-btn"
+                  onClick={onToggleBgm}
+                  aria-pressed={bgmEnabled && !muted}
+                  aria-label={bgmEnabled && !muted ? '关闭爵士背景乐' : '开启爵士背景乐'}
+                  title={bgmEnabled && !muted ? '关闭爵士背景乐' : '开启爵士背景乐'}
+                  className={`touch-manipulation relative flex h-8 w-8 items-center justify-center rounded-full transition-colors cursor-pointer ${
+                    bgmEnabled && !muted
+                      ? 'text-[#E8CF96] hover:bg-white/[0.06] hover:text-[#F6E2B3]'
+                      : 'text-[#6F7A75] hover:bg-white/[0.06] hover:text-[#B5C0BA]'
+                  }`}
+                >
+                  <Music className="h-3.5 w-3.5" aria-hidden="true" />
+                  {(!bgmEnabled || muted) && (
+                    <span
+                      aria-hidden="true"
+                      className="pointer-events-none absolute h-[1.5px] w-4 rotate-45 rounded-full bg-current opacity-85"
+                    />
+                  )}
+                </button>
+
+                <button
+                  type="button"
+                  data-testid="toggle-mute-btn"
+                  onClick={onToggleMute}
+                  aria-pressed={!muted}
+                  aria-label={muted ? '开启声音' : '静音'}
+                  title={muted ? '开启声音' : '静音'}
+                  className="touch-manipulation flex h-8 w-8 items-center justify-center rounded-full text-[#A7B2AC] hover:bg-white/[0.06] hover:text-white transition-colors cursor-pointer"
+                >
+                  {muted ? <VolumeX className="h-3.5 w-3.5" /> : <Volume2 className="h-3.5 w-3.5" />}
+                </button>
+              </div>
+            </>
+          ) : (
+            <>
+              <button
+                type="button"
+                data-testid="dock-open-chat-btn"
+                aria-label={chatOpen ? '收起牌桌闲聊' : '打开牌桌闲聊 (快捷键 T)'}
+                aria-expanded={chatOpen}
+                title="牌桌闲聊 (T)"
+                onClick={() => setChatOpen((open) => !open)}
+                className="relative grid h-11 w-10 shrink-0 place-items-center rounded text-[#DCE2DF] hover:bg-white/[0.07]"
+              >
+                <MessageCircle className="h-4 w-4 text-[#D4A853]" aria-hidden="true" />
+                {unreadCount > 0 && (
+                  <span className="absolute right-0.5 top-1 rounded-full bg-[#D4A853] px-1 text-[9px] font-bold text-[#0F1210]">
+                    {unreadCount > 99 ? '99+' : unreadCount}
+                  </span>
+                )}
+              </button>
+
+              <button
+                type="button"
+                data-testid="open-table-settings-btn"
+                onClick={handleOpenBlindSettings}
+                aria-label="打开牌桌设置"
+                className="touch-manipulation flex h-11 w-9 justify-center items-center gap-1 text-xs text-[#B5C0BA] sm:w-auto sm:px-2 hover:text-[#F0DFB3] transition-colors whitespace-nowrap"
+              >
+                <SlidersHorizontal className="h-3.5 w-3.5 text-[#C8A153]" aria-hidden="true" />
+                <span className="hidden sm:inline">设置</span>
+              </button>
+
+              <div ref={moreMenuRef} className="relative shrink-0">
+                <button
+                  type="button"
+                  data-testid="table-more-menu-btn"
+                  aria-label="更多牌桌工具"
+                  aria-expanded={moreMenuOpen}
+                  aria-haspopup="menu"
+                  onClick={() => setMoreMenuOpen((open) => !open)}
+                  className={`grid h-11 w-10 cursor-pointer place-items-center rounded text-[#DCE2DF] transition-colors ${
+                    moreMenuOpen ? 'bg-white/[0.1]' : 'hover:bg-white/[0.07]'
+                  }`}
+                >
+                  <MoreHorizontal className="h-5 w-5" aria-hidden="true" />
+                </button>
+
+                {moreMenuOpen && (
+                  <div
+                    role="menu"
+                    aria-label="更多牌桌工具"
+                    className="absolute right-0 top-full z-50 mt-1 flex max-h-[55dvh] w-44 flex-col gap-1 overflow-y-auto rounded-lg border border-white/15 bg-[#121619]/98 p-1.5 shadow-2xl backdrop-blur-md"
+                  >
+                    <button
+                      type="button"
+                      role="menuitem"
+                      onClick={() => {
+                        handleCopyInvite();
+                        setMoreMenuOpen(false);
+                      }}
+                      aria-label="复制邀请链接"
+                      className="touch-manipulation flex h-9 w-full items-center gap-2 rounded px-2.5 text-left text-xs text-[#CBD3CF] hover:bg-white/[0.07] hover:text-white transition-colors whitespace-nowrap shrink-0"
+                    >
+                      {copied ? (
+                        <>
+                          <Check className="h-3.5 w-3.5 text-[#34D399]" aria-hidden="true" />
+                          <span className="text-[#34D399]">已复制</span>
+                        </>
+                      ) : (
+                        <>
+                          <Copy className="h-3.5 w-3.5" aria-hidden="true" />
+                          <span>邀请好友</span>
+                        </>
+                      )}
+                    </button>
+
+                    {isHost && onToggleRevealBots && hasAnyBots && (
+                      <button
+                        type="button"
+                        role="menuitem"
+                        data-testid="toggle-reveal-bots-btn"
+                        disabled={isReconnecting}
+                        onClick={() => {
+                          onToggleRevealBots(!table.revealBotsOnShowdown);
+                          setMoreMenuOpen(false);
+                        }}
+                        aria-pressed={table.revealBotsOnShowdown}
+                        className={`touch-manipulation flex h-9 w-full items-center gap-2 rounded px-2.5 text-left text-xs font-medium transition-colors whitespace-nowrap shrink-0 disabled:opacity-45 disabled:cursor-not-allowed ${
+                          table.revealBotsOnShowdown
+                            ? 'bg-[#1B160C]/90 text-[#F2DFAA] hover:bg-[#271F10]'
+                            : 'text-[#8E9893] hover:bg-white/[0.07] hover:text-white'
+                        }`}
+                      >
+                        {table.revealBotsOnShowdown ? (
+                          <Eye className="h-3.5 w-3.5 text-[#D4A853]" aria-hidden="true" />
+                        ) : (
+                          <EyeOff className="h-3.5 w-3.5" aria-hidden="true" />
+                        )}
+                        <span>{table.revealBotsOnShowdown ? '揭底AI' : '揭底关'}</span>
+                      </button>
+                    )}
+
+                    {isDesktop && (
+                      <button
+                        type="button"
+                        role="menuitem"
+                        data-testid="camera-toggle-btn"
+                        onClick={() => {
+                          onToggleCameraPreset();
+                          setMoreMenuOpen(false);
+                        }}
+                        aria-label={cameraPreset === 'classic' ? '切换俯瞰视角' : '切换经典视角'}
+                        className="touch-manipulation flex h-9 w-full items-center gap-2 rounded px-2.5 text-left text-xs text-[#CBD3CF] hover:bg-white/[0.07] hover:text-white transition-colors whitespace-nowrap"
+                      >
+                        <span>{cameraPreset === 'classic' ? '俯瞰视角' : '经典视角'}</span>
+                      </button>
+                    )}
+
+                    {(foldLayout?.isAndroidApp || foldLayout?.isFoldWide) && onTogglePrefer2D && (
+                      <button
+                        type="button"
+                        role="menuitem"
+                        data-testid="fold-3d-toggle-btn"
+                        onClick={() => {
+                          onTogglePrefer2D();
+                          setMoreMenuOpen(false);
+                        }}
+                        className="touch-manipulation flex h-9 w-full items-center gap-2 rounded px-2.5 text-left font-mono-num text-xs font-medium text-[#E8CF96] hover:bg-white/[0.07] transition-colors whitespace-nowrap"
+                      >
+                        <span>{prefer2DOverride || !isDesktop ? '切换 3D 牌桌' : '切换 2D 视图'}</span>
+                      </button>
+                    )}
+
+                    {hasCompletedHands && (
+                      <button
+                        type="button"
+                        role="menuitem"
+                        data-testid="open-hand-review-btn"
+                        disabled={isReconnecting}
+                        onClick={() => {
+                          handleOpenBrowseReview();
+                          setMoreMenuOpen(false);
+                        }}
+                        aria-label="打开本场复盘"
+                        className="touch-manipulation flex h-9 w-full items-center justify-between rounded px-2.5 text-left text-xs text-[#E4CB96] hover:bg-white/[0.07] hover:text-[#F5E4B8] transition-colors whitespace-nowrap disabled:opacity-45 disabled:cursor-not-allowed"
+                      >
+                        <span>复盘</span>
+                        <span className="font-mono-num text-[11px] text-[#9A9388]">
+                          {completedHeroHands}
+                        </span>
+                      </button>
+                    )}
+
+                    <button
+                      type="button"
+                      role="menuitem"
+                      onClick={() => {
+                        handleToggleAnalytics();
+                        setMoreMenuOpen(false);
+                      }}
+                      aria-label={analyticsOpen ? '收起牌局数据' : '打开牌局数据与局内排行'}
+                      aria-expanded={analyticsOpen}
+                      data-testid="toggle-analytics-btn"
+                      className={`touch-manipulation flex h-9 w-full items-center gap-2 rounded px-2.5 text-left text-xs transition-colors whitespace-nowrap hover:bg-white/[0.07] ${
+                        analyticsOpen
+                          ? 'text-[#F0DFB3] font-medium'
+                          : 'text-[#CBD3CF] hover:text-white'
+                      }`}
+                    >
+                      <span>数据与排行</span>
+                    </button>
+
+                    <div className="mt-0.5 flex items-center justify-around border-t border-white/10 pt-1.5">
+                      <button
+                        type="button"
+                        data-testid="toggle-bgm-btn"
+                        onClick={() => {
+                          onToggleBgm();
+                          setMoreMenuOpen(false);
+                        }}
+                        aria-pressed={bgmEnabled && !muted}
+                        aria-label={bgmEnabled && !muted ? '关闭爵士背景乐' : '开启爵士背景乐'}
+                        title={bgmEnabled && !muted ? '关闭爵士背景乐' : '开启爵士背景乐'}
+                        className={`touch-manipulation relative flex h-8 w-8 items-center justify-center rounded-full transition-colors cursor-pointer ${
+                          bgmEnabled && !muted
+                            ? 'text-[#E8CF96] hover:bg-white/[0.06] hover:text-[#F6E2B3]'
+                            : 'text-[#6F7A75] hover:bg-white/[0.06] hover:text-[#B5C0BA]'
+                        }`}
+                      >
+                        <Music className="h-3.5 w-3.5" aria-hidden="true" />
+                        {(!bgmEnabled || muted) && (
+                          <span
+                            aria-hidden="true"
+                            className="pointer-events-none absolute h-[1.5px] w-4 rotate-45 rounded-full bg-current opacity-85"
+                          />
+                        )}
+                      </button>
+
+                      <button
+                        type="button"
+                        data-testid="toggle-mute-btn"
+                        onClick={() => {
+                          onToggleMute();
+                          setMoreMenuOpen(false);
+                        }}
+                        aria-pressed={!muted}
+                        aria-label={muted ? '开启声音' : '静音'}
+                        title={muted ? '开启声音' : '静音'}
+                        className="touch-manipulation flex h-8 w-8 items-center justify-center rounded-full text-[#A7B2AC] hover:bg-white/[0.06] hover:text-white transition-colors cursor-pointer"
+                      >
+                        {muted ? <VolumeX className="h-3.5 w-3.5" /> : <Volume2 className="h-3.5 w-3.5" />}
+                      </button>
+                    </div>
+                  </div>
+                )}
+              </div>
+            </>
           )}
-
-          {isDesktop && (
-            <button
-              type="button"
-              data-testid="camera-toggle-btn"
-              onClick={onToggleCameraPreset}
-              aria-label={cameraPreset === 'classic' ? '切换俯瞰视角' : '切换经典视角'}
-              className="touch-manipulation h-8 px-2 text-xs text-[#B5C0BA] hover:text-white transition-colors whitespace-nowrap"
-            >
-              {cameraPreset === 'classic' ? '俯瞰视角' : '经典视角'}
-            </button>
-          )}
-
-          {(foldLayout?.isAndroidApp || foldLayout?.isFoldWide) && onTogglePrefer2D && (
-            <button
-              type="button"
-              data-testid="fold-3d-toggle-btn"
-              onClick={onTogglePrefer2D}
-              title={
-                foldLayout?.isTabletop
-                  ? '折叠屏悬停分屏模式'
-                  : foldLayout?.isFoldWide
-                    ? '折叠屏宽屏模式'
-                    : '外屏模式'
-              }
-              className="touch-manipulation h-8 rounded border border-white/[0.12] bg-[#121619]/90 px-2 font-mono-num text-[11px] font-medium text-[#E8CF96] hover:border-[#D4A853]/60 transition-colors whitespace-nowrap"
-            >
-              {prefer2DOverride || !isDesktop ? '切 3D' : '切 2D'}
-            </button>
-          )}
-
-          {hasCompletedHands && (
-            <button
-              type="button"
-              data-testid="open-hand-review-btn"
-              disabled={isReconnecting}
-              onClick={() => {
-                setHandReviewMode('browse');
-                setHandReviewOpen(true);
-              }}
-              aria-label="打开本场复盘"
-              className="touch-manipulation h-8 px-2 text-xs text-[#E4CB96] hover:text-[#F5E4B8] transition-colors whitespace-nowrap cursor-pointer disabled:opacity-45 disabled:cursor-not-allowed"
-            >
-              复盘
-              <span className="ml-1 font-mono-num text-[11px] text-[#9A9388]">
-                {completedHeroHands}
-              </span>
-            </button>
-          )}
-
-          <button
-            type="button"
-            onClick={() => {
-              if (!analyticsOpen) {
-                setRequestedAnalyticsTab((prev) => ({
-                  tab: 'trends',
-                  nonce: (prev?.nonce ?? 0) + 1,
-                }));
-              }
-              setAnalyticsOpen((prev) => !prev);
-            }}
-            aria-label={analyticsOpen ? '收起牌局数据' : '打开牌局数据与局内排行'}
-            aria-expanded={analyticsOpen}
-            data-testid="toggle-analytics-btn"
-            className={`touch-manipulation h-8 px-2 text-xs transition-colors whitespace-nowrap ${
-              analyticsOpen
-                ? 'text-[#F0DFB3] font-medium'
-                : 'text-[#B5C0BA] hover:text-white'
-            }`}
-          >
-            数据
-          </button>
-
-          <button
-            type="button"
-            data-testid="open-table-settings-btn"
-            onClick={() => {
-              setSettingsInitialTab('blinds');
-              setBlindModalOpen(true);
-            }}
-            aria-label="打开牌桌设置"
-            className="touch-manipulation flex h-8 items-center gap-1 px-2 text-xs text-[#B5C0BA] hover:text-[#F0DFB3] transition-colors whitespace-nowrap"
-          >
-            <SlidersHorizontal className="h-3.5 w-3.5 text-[#C8A153]" aria-hidden="true" />
-            <span className="hidden sm:inline">设置</span>
-          </button>
-
-          <button
-            type="button"
-            data-testid="toggle-bgm-btn"
-            onClick={onToggleBgm}
-            aria-pressed={bgmEnabled && !muted}
-            aria-label={bgmEnabled && !muted ? '关闭爵士背景乐' : '开启爵士背景乐'}
-            title={bgmEnabled && !muted ? '关闭爵士背景乐' : '开启爵士背景乐'}
-            className={`touch-manipulation relative flex h-8 w-8 items-center justify-center rounded-full transition-colors cursor-pointer ${
-              bgmEnabled && !muted
-                ? 'text-[#E8CF96] hover:bg-white/[0.06] hover:text-[#F6E2B3]'
-                : 'text-[#6F7A75] hover:bg-white/[0.06] hover:text-[#B5C0BA]'
-            }`}
-          >
-            <Music className="h-3.5 w-3.5" aria-hidden="true" />
-            {(!bgmEnabled || muted) && (
-              <span
-                aria-hidden="true"
-                className="pointer-events-none absolute h-[1.5px] w-4 rotate-45 rounded-full bg-current opacity-85"
-              />
-            )}
-          </button>
-
-          <button
-            type="button"
-            data-testid="toggle-mute-btn"
-            onClick={onToggleMute}
-            aria-pressed={!muted}
-            aria-label={muted ? '开启声音' : '静音'}
-            title={muted ? '开启声音' : '静音'}
-            className="touch-manipulation flex h-8 w-8 items-center justify-center rounded-full text-[#A7B2AC] hover:bg-white/[0.06] hover:text-white transition-colors cursor-pointer"
-          >
-            {muted ? <VolumeX className="h-3.5 w-3.5" /> : <Volume2 className="h-3.5 w-3.5" />}
-          </button>
         </nav>
       </header>
 
       {/* Main Spatial Overlay */}
       <main
-        className={`mx-auto flex w-full ${
-          foldLayout?.isFoldWide ? 'max-w-7xl' : 'max-w-6xl'
-        } flex-1 flex-col justify-between px-3 py-2 sm:px-6 sm:py-3`}
+        style={tabletopRows}
+        className={`mx-auto min-h-0 w-full flex-1 ${foldLayout?.isFoldWide ? 'max-w-7xl' : 'max-w-6xl'} ${
+          isTabletopSplit ? 'grid' : 'flex flex-col'
+        } pl-[max(0.75rem,var(--fold-inset-left))] pr-[max(0.75rem,var(--fold-inset-right))]`}
       >
-        {/* Top Perimeter: Whisper-Quiet Table Strip + Opponents (spaced clearly so bubbles never overlap pot bar) */}
-        <div
-          style={topSplitStyle}
-          className={`flex flex-col items-center gap-4 sm:gap-5 ${
-            isTabletopSplit ? 'overflow-y-auto' : ''
-          }`}
-        >
-          {(() => {
-            const overview = getHandOverviewStats(table);
-            return (
-              <section
-                data-testid="hand-overview-panel"
-                aria-label="本局状态"
-                className="pointer-events-auto relative z-30 inline-flex items-center gap-3 sm:gap-4 rounded-full border border-white/[0.08] bg-[#0A0C0E]/82 backdrop-blur-md px-4 py-1 text-xs shadow-[0_6px_20px_rgba(0,0,0,0.45)]"
-              >
-                {overview.isActiveHand && overview.currentStreetBets > 0 ? (
-                  <div className="flex items-baseline gap-2 sm:gap-2.5">
-                    <div className="flex items-baseline gap-1">
-                      <span className="text-[11px] text-[#7E8984]">上街底池</span>
+        <div className="relative flex min-h-0 flex-1 flex-col pt-2">
+          <div className={`flex min-h-0 flex-col items-center gap-1.5 sm:gap-2 ${isDesktop ? 'shrink' : 'flex-1'}`}>
+            {(() => {
+              const overview = getHandOverviewStats(table);
+              return (
+                <section
+                  data-testid="hand-overview-panel"
+                  aria-label="本局状态"
+                  className="pointer-events-auto relative z-30 flex max-w-full shrink-0 flex-wrap items-center justify-center gap-x-2 gap-y-1 sm:gap-x-4 rounded-lg border border-white/[0.08] bg-[#0A0C0E]/82 backdrop-blur-md px-4 py-1 text-xs shadow-[0_6px_20px_rgba(0,0,0,0.45)]"
+                >
+                  {overview.isActiveHand && overview.currentStreetBets > 0 ? (
+                    <div className="flex items-baseline gap-2 sm:gap-2.5">
+                      <div className="flex items-baseline gap-1">
+                        <span className="text-[11px] text-[#7E8984]">上街底池</span>
+                        <span
+                          data-testid="previous-street-pot"
+                          className="font-mono-num text-xs sm:text-sm font-semibold text-[#C8D3CD]"
+                        >
+                          {overview.previousStreetPot.toLocaleString()}
+                        </span>
+                      </div>
+                      <span aria-hidden="true" className="text-white/15">·</span>
+                      <div className="flex items-baseline gap-1">
+                        <span className="text-[11px] text-[#85908B]">总底池</span>
+                        <span
+                          data-testid="pot-amount"
+                          className="font-mono-num text-sm font-bold text-[#ECCF8E]"
+                        >
+                          {overview.pot.toLocaleString()}
+                        </span>
+                      </div>
                       <span
-                        data-testid="previous-street-pot"
-                        className="font-mono-num text-xs sm:text-sm font-semibold text-[#C8D3CD]"
+                        data-testid="current-street-bets"
+                        className="hidden sm:inline font-mono-num text-[11px] text-[#8CC9AA]"
                       >
-                        {overview.previousStreetPot.toLocaleString()}
+                        (本街 +{overview.currentStreetBets.toLocaleString()})
                       </span>
                     </div>
-                    <span aria-hidden="true" className="text-white/15">·</span>
-                    <div className="flex items-baseline gap-1">
-                      <span className="text-[11px] text-[#85908B]">总底池</span>
+                  ) : (
+                    <div className="flex items-baseline gap-1.5">
+                      <span className="text-[11px] text-[#85908B]">底池</span>
                       <span
                         data-testid="pot-amount"
                         className="font-mono-num text-sm font-bold text-[#ECCF8E]"
@@ -1127,632 +1408,607 @@ export function PokerTable({
                         {overview.pot.toLocaleString()}
                       </span>
                     </div>
-                    <span
-                      data-testid="current-street-bets"
-                      className="hidden sm:inline font-mono-num text-[11px] text-[#8CC9AA]"
-                    >
-                      (本街 +{overview.currentStreetBets.toLocaleString()})
-                    </span>
+                  )}
+
+                  <span aria-hidden="true" className="h-3 w-px bg-white/[0.1]" />
+
+                  <div
+                    data-testid="current-phase-label"
+                    className="text-xs font-medium text-[#E5E2D9] whitespace-nowrap"
+                  >
+                    {table.allInRunout ? '全下翻牌' : overview.phaseLabel}
                   </div>
-                ) : (
-                  <div className="flex items-baseline gap-1.5">
-                    <span className="text-[11px] text-[#85908B]">底池</span>
-                    <span
-                      data-testid="pot-amount"
-                      className="font-mono-num text-sm font-bold text-[#ECCF8E]"
-                    >
-                      {overview.pot.toLocaleString()}
-                    </span>
+
+                  <span aria-hidden="true" className="h-3 w-px bg-white/[0.1]" />
+
+                  <div
+                    data-testid="remaining-players"
+                    className="font-mono-num text-xs text-[#A5AFA9] whitespace-nowrap"
+                  >
+                    {overview.remainingPlayers < overview.totalPlayers
+                      ? `${overview.remainingPlayers}/${overview.totalPlayers} 人`
+                      : `${overview.remainingPlayers} 人`}
                   </div>
-                )}
 
-                <span aria-hidden="true" className="h-3 w-px bg-white/[0.1]" />
-
-                <div
-                  data-testid="current-phase-label"
-                  className="text-xs font-medium text-[#E5E2D9] whitespace-nowrap"
-                >
-                  {table.allInRunout ? '全下翻牌' : overview.phaseLabel}
-                </div>
-
-                <span aria-hidden="true" className="h-3 w-px bg-white/[0.1]" />
-
-                <div
-                  data-testid="remaining-players"
-                  className="font-mono-num text-xs text-[#A5AFA9] whitespace-nowrap"
-                >
-                  {overview.remainingPlayers < overview.totalPlayers
-                    ? `${overview.remainingPlayers}/${overview.totalPlayers} 人`
-                    : `${overview.remainingPlayers} 人`}
-                </div>
-
-                {table.handNumber > 0 && (
-                  <>
-                    <span aria-hidden="true" className="h-3 w-px bg-white/[0.1]" />
-                    <button
-                      type="button"
-                      data-testid="bookmark-hand-btn"
-                      aria-pressed={isCurrentHandBookmarked}
-                      title={
-                        isCurrentHandBookmarked
-                          ? '取消标记本手（整场复盘时优先展示）'
-                          : '标记本手，打完后置顶复盘'
-                      }
-                      onClick={() => handleToggleBookmarkHand(table.handNumber)}
-                      className={`touch-manipulation inline-flex items-center gap-1 text-[11px] transition-colors whitespace-nowrap cursor-pointer ${
-                        isCurrentHandBookmarked
-                          ? 'font-medium text-[#E4CB96]'
-                          : 'text-[#8C9590] hover:text-[#EFECE4]'
-                      }`}
-                    >
-                      <Bookmark
-                        className={`h-3 w-3 ${
-                          isCurrentHandBookmarked ? 'fill-[#C9A25B] text-[#C9A25B]' : ''
-                        }`}
-                        aria-hidden="true"
-                      />
-                      <span>{isCurrentHandBookmarked ? '已标记' : '标记本手'}</span>
-                    </button>
-                  </>
-                )}
-
-                {table.squidGame.config.enabled && (() => {
-                  const sq = table.squidGame;
-                  const participants = table.players.filter((p) =>
-                    sq.activeParticipantIds.includes(p.id)
-                  );
-                  const zeroCount = participants.filter(
-                    (p) => (sq.playerSquids[p.id] ?? 0) === 0
-                  ).length;
-                  const isBubble =
-                    sq.remainingSquids > 0 && (zeroCount <= 2 || sq.remainingSquids <= 2);
-                  const multTag =
-                    sq.config.multiplierRule === 'double'
-                      ? '翻倍'
-                      : sq.config.multiplierRule === 'linear'
-                        ? '阶梯'
-                        : '平价';
-                  return (
+                  {table.handNumber > 0 && (
                     <>
                       <span aria-hidden="true" className="h-3 w-px bg-white/[0.1]" />
                       <button
                         type="button"
-                        data-testid="hud-squid-pill"
-                        onClick={() => {
-                          setSettingsInitialTab('squid');
-                          setBlindModalOpen(true);
-                        }}
-                        title="点击查看或调整鱿鱼游戏规则"
-                        className={`touch-manipulation inline-flex items-center gap-1.5 rounded-full border px-2.5 py-0.5 font-mono-num text-[11px] font-semibold transition-colors whitespace-nowrap cursor-pointer ${
-                          isBubble
-                            ? 'border-[#EF4444]/65 bg-[#2A1012]/90 text-[#FCA5A5] animate-pulse motion-reduce:animate-none'
-                            : 'border-[#D4A853]/45 bg-[#1B160C]/90 text-[#F2DFAA] hover:border-[#D4A853]'
+                        data-testid="bookmark-hand-btn"
+                        aria-pressed={isCurrentHandBookmarked}
+                        title={
+                          isCurrentHandBookmarked
+                            ? '取消标记本手（整场复盘时优先展示）'
+                            : '标记本手，打完后置顶复盘'
+                        }
+                        onClick={() => handleToggleBookmarkHand(table.handNumber)}
+                        className={`touch-manipulation inline-flex items-center gap-1 text-[11px] transition-colors whitespace-nowrap cursor-pointer ${
+                          isCurrentHandBookmarked
+                            ? 'font-medium text-[#E4CB96]'
+                            : 'text-[#8C9590] hover:text-[#EFECE4]'
                         }`}
                       >
-                        <span>{isBubble ? '⚠ 泡沫 · 🦑' : '🦑'}</span>
-                        <span>
-                          {sq.roundNumber > 0
-                            ? sq.remainingSquids <= 0 && !sq.config.autoRestartRound
-                              ? `R${sq.roundNumber} 已结 · 开新轮`
-                              : `R${sq.roundNumber} · 余${sq.remainingSquids}/${sq.totalSquidsInRound}`
-                            : '鱿鱼待开轮'}
-                        </span>
-                        <span className="text-[10px] opacity-80">
-                          · {sq.config.bountyPerSquid}({multTag})
-                        </span>
+                        <Bookmark
+                          className={`h-3 w-3 ${
+                            isCurrentHandBookmarked ? 'fill-[#C9A25B] text-[#C9A25B]' : ''
+                          }`}
+                          aria-hidden="true"
+                        />
+                        <span>{isCurrentHandBookmarked ? '已标记' : '标记本手'}</span>
                       </button>
                     </>
-                  );
-                })()}
-              </section>
-            );
-          })()}
+                  )}
 
-          <section
-            aria-label="对手座位"
-            className="pointer-events-auto relative z-40 flex flex-wrap items-start justify-center gap-2 sm:gap-3"
-          >
-            {opponents.length === 0 ? (
-              <div className="rounded border border-white/[0.08] bg-[#0B0D0E]/88 px-4 py-2 text-center text-xs text-[#9BA5A0]">
-                当前牌桌仅你 1 人 · 2 人以上即可开局，可复制邀请或添加陪练
-              </div>
-            ) : (
-              opponents.map((opp) => {
-                const win = winnerMap.get(opp.id);
-                const oppProfile = resolvePlayerAvatarProfile(opp, leaderboard);
-                const sq = table.squidGame;
-                const sqZeroCount = sq.activeParticipantIds.filter(
-                  (id) => (sq.playerSquids[id] ?? 0) === 0
-                ).length;
-                const sqBubble =
-                  sq.config.enabled &&
-                  sq.remainingSquids > 0 &&
-                  (sqZeroCount <= 2 || sq.remainingSquids <= 2);
-                return (
-                  <SeatNode
-                    key={opp.id}
-                    player={opp}
-                    positionLabel={seatPositionMap.get(opp.id)}
-                    syncedProfile={oppProfile}
-                    isSelf={false}
-                    isTurn={table.currentTurnPlayerId === opp.id}
-                    isDealer={displayDealerSeat === opp.seatIndex}
-                    isSmallBlind={displaySbSeat === opp.seatIndex}
-                    isBigBlind={displayBbSeat === opp.seatIndex}
-                    isWinner={Boolean(win)}
-                    winAmount={win?.amount}
-                    highlightedCards={highlightedCards}
-                    secondsRemaining={getSecondsLeft(opp.id)}
-                    turnTimeoutSec={table.turnTimeoutSec}
-                    chatBubble={activeBubbles.get(opp.id) ?? null}
-                    impactFx={impactFxMap[opp.id] ?? null}
-                    nudgeFx={nudgeFxMap[opp.id] ?? null}
-                    isNewlyJoined={Boolean(newlyJoinedIds[opp.id])}
-                    compact={compactOpponents}
-                    canRemoveBot={canRemoveBots}
-                    squidEnabled={sq.config.enabled}
-                    squidInRound={
-                      sq.roundNumber === 0 ||
-                      sq.remainingSquids <= 0 ||
-                      sq.activeParticipantIds.includes(opp.id)
-                    }
-                    squidCount={opp.squids ?? sq.playerSquids[opp.id] ?? 0}
-                    squidWeightedUnits={opp.squidWeightedUnits ?? 0}
-                    squidIsBubble={sqBubble}
-                    squidJustAwarded={
-                      table.phase === 'showdown' &&
-                      sq.lastAwardedHandNumber === table.handNumber &&
-                      sq.lastAwardedPlayerIds.includes(opp.id)
-                    }
-                    onRemoveBot={onRemoveBot}
-                    onNudgePlayer={onNudgePlayer}
-                    onInspectPlayer={setInspectedPlayerId}
-                  />
-                );
-              })
-            )}
-          </section>
-        </div>
-
-        {/* Center: Clean 2D Felt Board on Mobile (<768px) or Open 3D Arena on Desktop */}
-        <div className="flex flex-1 flex-col items-center justify-end gap-2 pb-2">
-          {!isDesktop && (
-            <section
-              data-testid="mobile-2d-board"
-              aria-label="移动端 2D 牌桌"
-              className="pointer-events-auto my-auto w-full rounded-2xl border border-[#D4A853]/35 bg-gradient-to-b from-[#134230] to-[#0A251B] px-3 py-3 shadow-[inset_0_0_24px_rgba(0,0,0,0.45)]"
-            >
-              <div className="flex items-center justify-between gap-2 border-b border-white/[0.08] pb-2.5 mb-3.5">
-                <div className="flex items-center gap-2.5">
-                  <ChipStackVisual2D amount={Math.max(5, table.pot)} maxLayers={7} />
-                  <div>
-                    <div className="text-[11px] text-[#9BC4B2]">
-                      {table.allInRunout ? 'All-in 自动逐街发牌' : PHASE_LABELS[table.phase]}
-                    </div>
-                    {(() => {
-                      const mobileStats = getHandOverviewStats(table);
-                      return (
-                        <div className="font-mono-num text-sm font-bold text-[#F5E4B8]">
-                          {mobileStats.isActiveHand && mobileStats.currentStreetBets > 0
-                            ? `上街 ${mobileStats.previousStreetPot.toLocaleString()} · 总池 ${mobileStats.pot.toLocaleString()}`
-                            : `底池 ${mobileStats.pot.toLocaleString()}`}
-                        </div>
-                      );
-                    })()}
-                  </div>
-                </div>
-                <div className="text-right font-mono-num text-[11px] text-[#9BC4B2]">
-                  <div>盲注 {table.smallBlind}/{table.bigBlind}</div>
-                  {(() => {
-                    const activeSb =
-                      table.phase === 'waiting'
-                        ? table.previewNextBlinds.smallBlindSeatIndex
-                        : table.smallBlindSeatIndex;
-                    const activeBb =
-                      table.phase === 'waiting'
-                        ? table.previewNextBlinds.bigBlindSeatIndex
-                        : table.bigBlindSeatIndex;
-                    const sbName = table.players.find((p) => p.seatIndex === activeSb)?.name;
-                    const bbName = table.players.find((p) => p.seatIndex === activeBb)?.name;
-                    if (!sbName && !bbName) {
-                      return table.handNumber > 0 ? <div>第 {table.handNumber} 局</div> : null;
-                    }
+                  {table.squidGame.config.enabled && (() => {
+                    const sq = table.squidGame;
+                    const participants = table.players.filter((p) =>
+                      sq.activeParticipantIds.includes(p.id)
+                    );
+                    const zeroCount = participants.filter(
+                      (p) => (sq.playerSquids[p.id] ?? 0) === 0
+                    ).length;
+                    const isBubble =
+                      sq.remainingSquids > 0 && (zeroCount <= 2 || sq.remainingSquids <= 2);
+                    const multTag =
+                      sq.config.multiplierRule === 'double'
+                        ? '翻倍'
+                        : sq.config.multiplierRule === 'linear'
+                          ? '阶梯'
+                          : '平价';
                     return (
-                      <div className="mt-0.5 flex items-center justify-end gap-1.5 text-[10px]">
-                        {sbName && <span className="text-[#9ED7E6]">小盲 {sbName}</span>}
-                        {bbName && <span className="text-[#F5DA9A]">大盲 {bbName}</span>}
-                      </div>
+                      <>
+                        <span aria-hidden="true" className="h-3 w-px bg-white/[0.1]" />
+                        <button
+                          type="button"
+                          data-testid="hud-squid-pill"
+                          onClick={() => {
+                            setSettingsInitialTab('squid');
+                            setBlindModalOpen(true);
+                          }}
+                          title="点击查看或调整鱿鱼游戏规则"
+                          className={`touch-manipulation inline-flex items-center gap-1.5 rounded-full border px-2.5 py-0.5 font-mono-num text-[11px] font-semibold transition-colors whitespace-nowrap cursor-pointer ${
+                            isBubble
+                              ? 'border-[#EF4444]/65 bg-[#2A1012]/90 text-[#FCA5A5] animate-pulse motion-reduce:animate-none'
+                              : 'border-[#D4A853]/45 bg-[#1B160C]/90 text-[#F2DFAA] hover:border-[#D4A853]'
+                          }`}
+                        >
+                          <span>{isBubble ? '⚠ 泡沫 · 🦑' : '🦑'}</span>
+                          <span>
+                            {sq.roundNumber > 0
+                              ? sq.remainingSquids <= 0 && !sq.config.autoRestartRound
+                                ? `R${sq.roundNumber} 已结 · 开新轮`
+                                : `R${sq.roundNumber} · 余${sq.remainingSquids}/${sq.totalSquidsInRound}`
+                              : '鱿鱼待开轮'}
+                          </span>
+                          <span className="text-[10px] opacity-80">
+                            · {sq.config.bountyPerSquid}({multTag})
+                          </span>
+                        </button>
+                      </>
                     );
                   })()}
-                </div>
-              </div>
-
-              <div className="flex items-center justify-center gap-1.5">
-                {Array.from({ length: 5 }).map((_, idx) => {
-                  const card = table.communityCards[idx];
-                  if (!card) {
-                    return (
-                      <div
-                        key={`empty-${idx}`}
-                        className="h-[68px] w-12 rounded-md border border-dashed border-[#D4A853]/25 bg-[#081D15]/55"
-                        aria-hidden="true"
-                      />
-                    );
-                  }
-                  const isHighlighted =
-                    highlightedCards.length > 0 &&
-                    highlightedCards.some(
-                      (hc) => hc.rank === card.rank && hc.suit === card.suit
-                    );
-                  return (
-                    <PlayingCard
-                      key={`${card.suit}-${card.rank}-${idx}`}
-                      card={card}
-                      size="md"
-                      highlighted={isHighlighted}
-                    />
-                  );
-                })}
-              </div>
-            </section>
-          )}
-
-          {/* Paused Banner */}
-          {table.isPaused && (
-            <div
-              data-testid="table-paused-banner"
-              className="pointer-events-auto flex flex-wrap items-center justify-center gap-2.5 rounded border border-[#D4A853]/60 bg-[#17130A]/95 px-4 py-1.5 text-xs sm:text-sm font-medium text-[#F5E4B8] shadow-lg"
-            >
-              <Pause className="h-3.5 w-3.5 text-[#D4A853]" aria-hidden="true" />
-              <span>牌局已暂停 · 倒计时与陪练已冻结</span>
-              <button
-                type="button"
-                data-testid="paused-inspect-process-btn"
-                onClick={openHandProcessDrawer}
-                className="inline-flex h-7 items-center gap-1 rounded border border-[#D4A853]/45 bg-[#241E11] px-2.5 text-xs font-medium text-[#F2DFAA] hover:bg-[#312816] transition-colors cursor-pointer"
-              >
-                <History className="h-3 w-3" aria-hidden="true" />
-                <span>查看本手全过程</span>
-              </button>
-              {canTogglePause && onTogglePause && (
-                <button
-                  type="button"
-                  data-testid="paused-resume-btn"
-                  onClick={() => onTogglePause(false)}
-                  className="inline-flex h-7 items-center gap-1 rounded bg-[#D4A853] px-3 text-xs font-bold text-[#0F1210] hover:bg-[#E1B968] transition-colors cursor-pointer"
-                >
-                  <Play className="h-3 w-3 fill-current" aria-hidden="true" />
-                  <span>继续牌局</span>
-                </button>
-              )}
-            </div>
-          )}
-
-          {/* All-in Runout Indicator */}
-          {table.allInRunout && (
-            <div
-              data-testid="allin-runout-banner"
-              className="pointer-events-auto flex items-center gap-2 rounded border border-[#D4A853]/45 bg-[#0C0E10]/94 px-4 py-1.5 text-xs sm:text-sm font-medium text-[#E8CF96] shadow-lg animate-chip-impact"
-            >
-              <span className="text-[#D4A853]" aria-hidden="true">◆</span>
-              <span>全员全下 · 正在逐街自动翻牌决胜</span>
-            </div>
-          )}
-
-          {/* Showdown Winner Banner */}
-          {table.phase === 'showdown' && table.winners.length > 0 && (
-            <div
-              data-testid="winner-banner"
-              className="pointer-events-auto flex flex-wrap items-center justify-center gap-2 rounded border border-[#D4A853]/45 bg-[#0B0D0E]/94 px-4 py-1.5 text-xs sm:text-sm animate-chip-impact"
-            >
-              {table.winners.map((w, idx) => (
-                <span key={w.playerId} className="flex items-center gap-1.5">
-                  {idx > 0 && <span className="text-white/25">·</span>}
-                  <strong className="text-[#F3F1EC]">{w.playerName}</strong>
-                  <span className="text-[#D4A853] font-medium">{w.handName}</span>
-                  <span className="font-mono-num font-bold text-[#8CC9AA]">
-                    +{w.amount}
-                  </span>
-                </span>
-              ))}
-            </div>
-          )}
-
-          {/* Showdown Squid Award / Mid-Round Exclusion Banner */}
-          {table.phase === 'showdown' &&
-            table.squidGame.config.enabled &&
-            table.squidGame.lastAwardedHandNumber === table.handNumber &&
-            table.squidGame.lastAwardedPlayerIds.length > 0 && (() => {
-              const sq = table.squidGame;
-              const awardedPlayers = sq.lastAwardedPlayerIds
-                .map((pid) => table.players.find((p) => p.id === pid))
-                .filter((p): p is ClientPlayerView => Boolean(p));
-              if (awardedPlayers.length === 0) return null;
-              return (
-                <div
-                  data-testid="squid-award-banner"
-                  className="pointer-events-auto flex flex-wrap items-center justify-center gap-2 rounded border border-[#D4A853]/50 bg-[#17130B]/95 px-3.5 py-1 text-xs text-[#F5E4B8] shadow-md animate-chip-impact"
-                >
-                  <span>🦑</span>
-                  {awardedPlayers.map((ap, idx) => {
-                    const cnt = ap.squids ?? sq.playerSquids[ap.id] ?? 1;
-                    const units = ap.squidWeightedUnits ?? cnt;
-                    return (
-                      <span key={ap.id} className="inline-flex items-center gap-1 font-mono-num">
-                        {idx > 0 && <span className="text-white/25">·</span>}
-                        <strong className="font-sans text-[#FFEBA8]">{ap.name}</strong>
-                        <span>第 {cnt} 只鱿鱼</span>
-                        {units > cnt && (
-                          <span className="text-[#F0C86E]">({units}×)</span>
-                        )}
-                      </span>
-                    );
-                  })}
-                  <span className="font-mono-num text-[11px] text-[#C8BEB0]">
-                    · 池余 {sq.remainingSquids}/{sq.totalSquidsInRound} 只
-                  </span>
-                </div>
+                </section>
               );
             })()}
 
-          {table.phase === 'showdown' &&
-            table.squidGame.config.enabled &&
-            table.squidGame.roundNumber > 0 &&
-            table.squidGame.remainingSquids > 0 &&
-            table.winners.length > 0 &&
-            table.squidGame.lastAwardedHandNumber !== table.handNumber &&
-            table.winners.some((w) => !table.squidGame.activeParticipantIds.includes(w.playerId)) && (
-              <div
-                data-testid="squid-excluded-winner-banner"
-                className="pointer-events-auto flex items-center gap-1.5 rounded border border-white/[0.14] bg-[#121619]/92 px-3 py-1 text-[11px] text-[#B8C2BD]"
-              >
-                <span>🦑</span>
-                <span>本手胜者为中途入座玩家，下轮起参与鱿鱼争夺</span>
-              </div>
-            )}
-
-          {/* Squid Game Settlement / 7-2 Bonus Banner */}
-          {table.phase === 'showdown' &&
-            table.squidGame.lastSevenTwoWinner?.handNumber === table.handNumber && (
-              <div
-                data-testid="seven-two-banner"
-                className="pointer-events-auto flex items-center gap-2 rounded border border-[#D4A853]/55 bg-[#19140B]/95 px-3.5 py-1 text-xs text-[#F5E4B8]"
-              >
-                <span>🃏 7-2 彩头！</span>
-                <strong>{table.squidGame.lastSevenTwoWinner.playerName}</strong>
-                <span className="font-mono-num font-bold text-[#8CC9AA]">
-                  +{table.squidGame.lastSevenTwoWinner.totalBonus}
-                </span>
-              </div>
-            )}
-
-          {table.phase === 'showdown' &&
-            table.squidGame.lastSettlement?.handNumber === table.handNumber && (
-              <div
-                data-testid="squid-settlement-banner"
-                className="pointer-events-auto flex flex-wrap items-center justify-center gap-x-3 gap-y-1 rounded border border-[#D4A853]/55 bg-[#130E0D]/95 px-4 py-1.5 text-xs shadow-lg animate-chip-impact"
-              >
-                <span className="font-semibold text-[#F2DFAA]">
-                  🦑 第 {table.squidGame.lastSettlement.roundNumber} 轮鱿鱼结算
-                </span>
-                {table.squidGame.lastSettlement.totalTransferred === 0 ? (
-                  <span className="text-[#8CC9AA]">全员上岸，本轮免罚！</span>
-                ) : (
-                  table.squidGame.lastSettlement.details.map((d) => (
-                    <span key={d.playerId} className="inline-flex items-center gap-1 font-mono-num">
-                      <span className={d.isLoser ? 'text-[#FCA5A5] font-semibold' : 'text-[#DCE2DF]'}>
-                        {d.playerName}
-                      </span>
-                      <span className="text-[10px] text-[#8E9893]">({d.squids}🦑)</span>
-                      <span
-                        className={
-                          d.netChange >= 0
-                            ? 'font-bold text-[#8CC9AA]'
-                            : 'font-bold text-[#F87171]'
-                        }
-                      >
-                        {d.netChange >= 0 ? `+${d.netChange}` : d.netChange}
-                      </span>
-                    </span>
-                  ))
-                )}
-                <button
-                  type="button"
-                  data-testid="open-squid-ledger-btn"
-                  onClick={() => {
-                    setSettingsInitialTab('squid');
-                    setBlindModalOpen(true);
-                  }}
-                  className="ml-1 rounded border border-[#D4A853]/45 bg-[#1B160C] px-2 py-0.5 text-[10.5px] font-medium text-[#F2DFAA] hover:bg-[#2B210B] transition-colors cursor-pointer"
-                >
-                  账本
-                </button>
-              </div>
-            )}
-
-          {/* Pre-hand / Between-hands Controls */}
-          {(table.phase === 'waiting' || table.phase === 'showdown') && (
-            <div className="pointer-events-auto flex flex-wrap items-center justify-center gap-2">
-              {canStart ? (
-                <button
-                  type="button"
-                  data-testid="start-hand-btn"
-                  title="快捷键：N / Enter / 空格"
-                  disabled={isReconnecting}
-                  onClick={onStartHand}
-                  className="touch-manipulation flex h-11 sm:h-9 items-center gap-1.5 rounded bg-[#D4A853] px-4 text-xs sm:text-sm font-bold text-[#0F1210] hover:bg-[#E1B968] transition-colors whitespace-nowrap shrink-0 disabled:opacity-45 disabled:cursor-not-allowed cursor-pointer"
-                >
-                  <Play className="h-3.5 w-3.5 fill-current" aria-hidden="true" />
-                  <span>
-                    {table.phase === 'showdown'
-                      ? nextHandSeconds !== null
-                        ? `立即下一局 (${nextHandSeconds}s)`
-                        : '下一局'
-                      : '开始发牌'}
-                  </span>
-                  <span className="hidden sm:inline text-xs font-semibold opacity-70">[N]</span>
-                </button>
-              ) : hasEnoughPlayersToStart && nextHandStarter.starterPlayerName ? (
-                <span
-                  data-testid="waiting-dealer-next-hand"
-                  className="inline-flex h-9 items-center rounded border border-white/[0.1] bg-[#0B0E10]/88 px-3.5 text-xs text-[#9AA5A0] whitespace-nowrap"
-                >
-                  等待庄位「{nextHandStarter.starterPlayerName}」提前开局
-                  {nextHandSeconds !== null ? ` · ${nextHandSeconds}s 后自动发牌` : ''}
-                </span>
-              ) : null}
-
-              {table.canRevealMyCards && (
-                <button
-                  type="button"
-                  data-testid="reveal-cards-btn"
-                  disabled={isReconnecting}
-                  onClick={onRevealCards}
-                  className="touch-manipulation flex h-11 sm:h-9 items-center gap-1.5 rounded border border-[#D4A853]/50 bg-[#0D1012]/94 px-3.5 text-xs sm:text-sm font-semibold text-[#E8CF96] hover:bg-[#171C1F] transition-colors whitespace-nowrap shrink-0 disabled:opacity-45 disabled:cursor-not-allowed"
-                >
-                  <Eye className="h-3.5 w-3.5 text-[#D4A853]" aria-hidden="true" />
-                  <span>亮牌</span>
-                </button>
-              )}
-
-              {table.phase === 'showdown' && (
-                <button
-                  type="button"
-                  data-testid="open-hand-process-btn"
-                  disabled={isReconnecting}
-                  onClick={openHandProcessDrawer}
-                  className="touch-manipulation flex h-11 sm:h-9 items-center gap-1.5 rounded border border-[#D4A853]/45 bg-[#15120C]/92 px-3 text-xs font-medium text-[#F0DFB3] hover:border-[#D4A853] hover:bg-[#221D12] transition-colors whitespace-nowrap shrink-0 disabled:opacity-45 disabled:cursor-not-allowed cursor-pointer"
-                >
-                  <History className="h-3.5 w-3.5 text-[#D4A853]" aria-hidden="true" />
-                  <span>本手全过程</span>
-                </button>
-              )}
-
-              {table.phase === 'showdown' && canStart && (
-                <button
-                  type="button"
-                  data-testid="toggle-auto-next-btn"
-                  disabled={isReconnecting}
-                  onClick={() => onToggleAutoNext(!table.autoNextHandEnabled)}
-                  className={`touch-manipulation flex h-11 sm:h-9 items-center gap-1.5 rounded border px-3 text-xs font-medium transition-colors whitespace-nowrap shrink-0 disabled:opacity-45 disabled:cursor-not-allowed ${
-                    table.autoNextHandEnabled
-                      ? 'border-[#5E9E82]/45 bg-[#0D1713]/92 text-[#9AD4B8]'
-                      : 'border-white/[0.14] bg-[#0D1012]/92 text-[#9AA5A0]'
-                  }`}
-                >
-                  <span>
-                    自动开局: {table.autoNextHandEnabled ? '开' : '关'}
-                  </span>
-                </button>
-              )}
-
-              {canAddBot && (
-                <button
-                  type="button"
-                  data-testid="add-bot-btn"
-                  disabled={isReconnecting}
-                  onClick={onAddBot}
-                  className="touch-manipulation flex h-11 sm:h-9 items-center gap-1.5 rounded border border-white/[0.1] bg-[#0B0E10]/88 backdrop-blur-sm px-3.5 text-xs sm:text-sm font-medium text-[#D6DDD9] hover:bg-[#151A1D] hover:text-white transition-colors whitespace-nowrap shrink-0 disabled:opacity-45 disabled:cursor-not-allowed"
-                >
-                  <UserPlus className="h-3.5 w-3.5 text-[#C8A153]" aria-hidden="true" />
-                  <span>添加陪练</span>
-                </button>
-              )}
-
-              {canAddBot && onFillBots && table.players.length < 8 && (
-                <button
-                  type="button"
-                  data-testid="fill-bots-btn"
-                  disabled={isReconnecting || fillingBots}
-                  onClick={() => {
-                    if (fillingBots) return;
-                    setFillingBots(true);
-                    onFillBots(table.players.length < 6 ? 6 : 8);
-                    window.setTimeout(() => setFillingBots(false), 600);
-                  }}
-                  className="touch-manipulation flex h-11 sm:h-9 items-center gap-1.5 rounded border border-[#D4A853]/35 bg-[#0B0E10]/88 backdrop-blur-sm px-3 text-xs sm:text-sm font-medium text-[#E8CF96] hover:border-[#D4A853]/70 hover:bg-[#171510] transition-colors whitespace-nowrap shrink-0 disabled:opacity-45 disabled:cursor-not-allowed cursor-pointer"
-                >
-                  <span>
-                    {fillingBots
-                      ? '补入中…'
-                      : table.players.length < 6
-                        ? '补满6人'
-                        : '补满8人'}
-                  </span>
-                </button>
-              )}
-
-              {canTopUp && !isSelfBusted && (
-                <button
-                  type="button"
-                  data-testid="topup-chips-btn"
-                  disabled={isReconnecting}
-                  onClick={onRebuy}
-                  className="touch-manipulation flex h-11 sm:h-9 items-center gap-1.5 rounded border border-[#D4A853]/35 bg-[#0B0E10]/90 px-3.5 text-xs sm:text-sm font-medium text-[#E8CF96] hover:border-[#D4A853]/70 hover:bg-[#171510] transition-colors whitespace-nowrap shrink-0 disabled:opacity-45 disabled:cursor-not-allowed cursor-pointer"
-                >
-                  <RefreshCw className="h-3.5 w-3.5 text-[#D4A853]" aria-hidden="true" />
-                  <span>补满筹码 ({table.startingChips.toLocaleString()})</span>
-                </button>
-              )}
-            </div>
-          )}
-
-          {/* Restrained Busted Rebuy / Freezeout Banner (matches DESIGN.md) */}
-          {isSelfBusted && (
-            <div
-              data-testid="busted-rebuy-banner"
-              className="pointer-events-auto flex flex-wrap items-center justify-center gap-3 rounded-md border border-white/[0.12] border-l-2 border-l-[#D4A853] bg-[#0B0E10]/95 backdrop-blur-md px-4 py-2.5 text-xs text-[#D6DDD9] shadow-[0_12px_32px_rgba(0,0,0,0.65)]"
+            <section
+              aria-label="对手座位"
+              className={
+                isTabletopSplit
+                  ? 'pointer-events-auto relative w-full shrink-0 overflow-x-auto overflow-y-visible overscroll-x-contain px-2 pt-3 pb-1'
+                  : `pointer-events-auto relative flex min-h-0 w-full flex-wrap content-start items-start justify-center overflow-y-auto overscroll-contain px-2 pb-1 ${
+                      isDesktop ? 'gap-x-3 gap-y-4 pt-3.5' : 'gap-x-2 gap-y-3 pt-3'
+                    }`
+              }
             >
-              <span>
-                {allowRebuy
-                  ? '筹码不足无法参与本局，可补充筹码后在下局继续上桌'
-                  : '筹码已归零出局，本牌桌未开启补充筹码，可继续观战或复盘本场牌局'}
-              </span>
-              <div className="flex items-center gap-2 shrink-0">
-                {allowRebuy && (
+              {opponents.length === 0 ? (
+                <div className="mx-auto rounded border border-white/[0.08] bg-[#0B0D0E]/88 px-4 py-2 text-center text-xs text-[#9BA5A0]">
+                  当前牌桌仅你 1 人 · 2 人以上即可开局，可复制邀请或添加陪练
+                </div>
+              ) : (
+                <div
+                  className={
+                    isTabletopSplit
+                      ? 'mx-auto flex w-max items-start gap-1.5'
+                      : 'contents'
+                  }
+                >
+                  {opponents.map((opp) => {
+                    const win = winnerMap.get(opp.id);
+                    const oppProfile = resolvePlayerAvatarProfile(opp, leaderboard);
+                    const sq = table.squidGame;
+                    const sqZeroCount = sq.activeParticipantIds.filter(
+                      (id) => (sq.playerSquids[id] ?? 0) === 0
+                    ).length;
+                    const sqBubble =
+                      sq.config.enabled &&
+                      sq.remainingSquids > 0 &&
+                      (sqZeroCount <= 2 || sq.remainingSquids <= 2);
+                    return (
+                      <SeatNode
+                        key={opp.id}
+                        player={opp}
+                        positionLabel={seatPositionMap.get(opp.id)}
+                        syncedProfile={oppProfile}
+                        isSelf={false}
+                        isTurn={!table.isPaused && table.currentTurnPlayerId === opp.id}
+                        isDealer={displayDealerSeat === opp.seatIndex}
+                        isSmallBlind={displaySbSeat === opp.seatIndex}
+                        isBigBlind={displayBbSeat === opp.seatIndex}
+                        isWinner={Boolean(win)}
+                        winAmount={win?.amount}
+                        highlightedCards={highlightedCards}
+                        secondsRemaining={getSecondsLeft(opp.id)}
+                        turnTimeoutSec={table.turnTimeoutSec}
+                        chatBubble={activeBubbles.get(opp.id) ?? null}
+                        impactFx={impactFxMap[opp.id] ?? null}
+                        nudgeFx={nudgeFxMap[opp.id] ?? null}
+                        isNewlyJoined={Boolean(newlyJoinedIds[opp.id])}
+                        compact={compactOpponents}
+                        stripMode={isTabletopSplit}
+                        inlineImpactBadge={useInlineImpactFx}
+                        canRemoveBot={canRemoveBots}
+                        squidEnabled={sq.config.enabled}
+                        squidInRound={
+                          sq.roundNumber === 0 ||
+                          sq.remainingSquids <= 0 ||
+                          sq.activeParticipantIds.includes(opp.id)
+                        }
+                        squidCount={opp.squids ?? sq.playerSquids[opp.id] ?? 0}
+                        squidWeightedUnits={opp.squidWeightedUnits ?? 0}
+                        squidIsBubble={sqBubble}
+                        squidJustAwarded={
+                          table.phase === 'showdown' &&
+                          sq.lastAwardedHandNumber === table.handNumber &&
+                          sq.lastAwardedPlayerIds.includes(opp.id)
+                        }
+                        onRemoveBot={onRemoveBot}
+                        onNudgePlayer={onNudgePlayer}
+                        onInspectPlayer={setInspectedPlayerId}
+                      />
+                    );
+                  })}
+                </div>
+              )}
+            </section>
+          </div>
+
+          {/* An unobstructed board stays visible on cover / 2D mode; 3D scenes show cards directly on the felt. */}
+          <div className={`flex w-full flex-col items-center gap-1.5 pb-1.5 ${
+            isDesktop ? 'min-h-0 flex-1' : 'shrink-0'
+          } ${table.myAvailableActions || isTabletopSplit ? 'justify-end' : ''} ${
+            table.myAvailableActions ? '' : 'pointer-events-auto max-h-[60%] overflow-y-auto'
+          }`}>
+            {!show3DTable && (
+              <section
+                data-testid="mobile-2d-board"
+                aria-label="公共牌"
+                className="pointer-events-auto my-auto w-full max-w-lg shrink-0 rounded-xl border border-[#D4A853]/35 bg-gradient-to-b from-[#134230] to-[#0A251B] px-2 py-1.5 shadow-[inset_0_0_24px_rgba(0,0,0,0.45)]"
+              >
+                <div className="flex items-center justify-center gap-1.5">
+                  {Array.from({ length: 5 }).map((_, idx) => {
+                    const card = table.communityCards[idx];
+                    if (!card) {
+                      return (
+                        <div
+                          key={`empty-${idx}`}
+                          className="h-[52px] w-9 rounded-md border border-dashed border-[#D4A853]/25 sm:h-[62px] sm:w-11 bg-[#081D15]/55"
+                          aria-hidden="true"
+                        />
+                      );
+                    }
+                    const isHighlighted =
+                      highlightedCards.length > 0 &&
+                      highlightedCards.some(
+                        (hc) => hc.rank === card.rank && hc.suit === card.suit
+                      );
+                    return (
+                      <PlayingCard
+                        key={`${card.suit}-${card.rank}-${idx}`}
+                        card={card}
+                        size="sm"
+                        highlighted={isHighlighted}
+                      />
+                    );
+                  })}
+                </div>
+              </section>
+            )}
+
+            {/* Paused Banner */}
+            {table.isPaused && (
+              <div
+                data-testid="table-paused-banner"
+                className="pointer-events-auto flex flex-wrap items-center justify-center gap-2.5 rounded border border-[#D4A853]/60 bg-[#17130A]/95 px-4 py-1.5 text-xs sm:text-sm font-medium text-[#F5E4B8] shadow-lg"
+              >
+                <Pause className="h-3.5 w-3.5 text-[#D4A853]" aria-hidden="true" />
+                <span>牌局已暂停 · 倒计时与陪练已冻结</span>
+                <button
+                  type="button"
+                  data-testid="paused-inspect-process-btn"
+                  onClick={openHandProcessDrawer}
+                  className="inline-flex h-7 items-center gap-1 rounded border border-[#D4A853]/45 bg-[#241E11] px-2.5 text-xs font-medium text-[#F2DFAA] hover:bg-[#312816] transition-colors cursor-pointer"
+                >
+                  <History className="h-3 w-3" aria-hidden="true" />
+                  <span>查看本手全过程</span>
+                </button>
+                {canTogglePause && onTogglePause && (
                   <button
                     type="button"
-                    data-testid="rebuy-chips-btn"
+                    data-testid="paused-resume-btn"
+                    onClick={() => onTogglePause(false)}
+                    className="inline-flex h-7 items-center gap-1 rounded bg-[#D4A853] px-3 text-xs font-bold text-[#0F1210] hover:bg-[#E1B968] transition-colors cursor-pointer"
+                  >
+                    <Play className="h-3 w-3 fill-current" aria-hidden="true" />
+                    <span>继续牌局</span>
+                  </button>
+                )}
+              </div>
+            )}
+
+            {/* All-in Runout Indicator */}
+            {table.allInRunout && (
+              <div
+                data-testid="allin-runout-banner"
+                className="pointer-events-auto flex items-center gap-2 rounded border border-[#D4A853]/45 bg-[#0C0E10]/94 px-4 py-1.5 text-xs sm:text-sm font-medium text-[#E8CF96] shadow-lg animate-chip-impact"
+              >
+                <span className="text-[#D4A853]" aria-hidden="true">◆</span>
+                <span>全员全下 · 正在逐街自动翻牌决胜</span>
+              </div>
+            )}
+
+            {/* Showdown Winner Banner */}
+            {table.phase === 'showdown' && table.winners.length > 0 && (
+              <div
+                data-testid="winner-banner"
+                className="pointer-events-auto flex flex-wrap items-center justify-center gap-2 rounded border border-[#D4A853]/45 bg-[#0B0D0E]/94 px-4 py-1.5 text-xs sm:text-sm animate-chip-impact"
+              >
+                {table.winners.map((w, idx) => (
+                  <span key={w.playerId} className="flex items-center gap-1.5">
+                    {idx > 0 && <span className="text-white/25">·</span>}
+                    <strong className="text-[#F3F1EC]">{w.playerName}</strong>
+                    <span className="text-[#D4A853] font-medium">{w.handName}</span>
+                    <span className="font-mono-num font-bold text-[#8CC9AA]">
+                      +{w.amount}
+                    </span>
+                  </span>
+                ))}
+              </div>
+            )}
+
+            {/* Showdown Squid Award / Mid-Round Exclusion Banner */}
+            {table.phase === 'showdown' &&
+              table.squidGame.config.enabled &&
+              table.squidGame.lastAwardedHandNumber === table.handNumber &&
+              table.squidGame.lastAwardedPlayerIds.length > 0 && (() => {
+                const sq = table.squidGame;
+                const awardedPlayers = sq.lastAwardedPlayerIds
+                  .map((pid) => table.players.find((p) => p.id === pid))
+                  .filter((p): p is ClientPlayerView => Boolean(p));
+                if (awardedPlayers.length === 0) return null;
+                return (
+                  <div
+                    data-testid="squid-award-banner"
+                    className="pointer-events-auto flex flex-wrap items-center justify-center gap-2 rounded border border-[#D4A853]/50 bg-[#17130B]/95 px-3.5 py-1 text-xs text-[#F5E4B8] shadow-md animate-chip-impact"
+                  >
+                    <span>🦑</span>
+                    {awardedPlayers.map((ap, idx) => {
+                      const cnt = ap.squids ?? sq.playerSquids[ap.id] ?? 1;
+                      const units = ap.squidWeightedUnits ?? cnt;
+                      return (
+                        <span key={ap.id} className="inline-flex items-center gap-1 font-mono-num">
+                          {idx > 0 && <span className="text-white/25">·</span>}
+                          <strong className="font-sans text-[#FFEBA8]">{ap.name}</strong>
+                          <span>第 {cnt} 只鱿鱼</span>
+                          {units > cnt && (
+                            <span className="text-[#F0C86E]">({units}×)</span>
+                          )}
+                        </span>
+                      );
+                    })}
+                    <span className="font-mono-num text-[11px] text-[#C8BEB0]">
+                      · 池余 {sq.remainingSquids}/{sq.totalSquidsInRound} 只
+                    </span>
+                  </div>
+                );
+              })()}
+
+            {table.phase === 'showdown' &&
+              table.squidGame.config.enabled &&
+              table.squidGame.roundNumber > 0 &&
+              table.squidGame.remainingSquids > 0 &&
+              table.winners.length > 0 &&
+              table.squidGame.lastAwardedHandNumber !== table.handNumber &&
+              table.winners.some((w) => !table.squidGame.activeParticipantIds.includes(w.playerId)) && (
+                <div
+                  data-testid="squid-excluded-winner-banner"
+                  className="pointer-events-auto flex items-center gap-1.5 rounded border border-white/[0.14] bg-[#121619]/92 px-3 py-1 text-[11px] text-[#B8C2BD]"
+                >
+                  <span>🦑</span>
+                  <span>本手胜者为中途入座玩家，下轮起参与鱿鱼争夺</span>
+                </div>
+              )}
+
+            {/* Squid Game Settlement / 7-2 Bonus Banner */}
+            {table.phase === 'showdown' &&
+              table.squidGame.lastSevenTwoWinner?.handNumber === table.handNumber && (
+                <div
+                  data-testid="seven-two-banner"
+                  className="pointer-events-auto flex items-center gap-2 rounded border border-[#D4A853]/55 bg-[#19140B]/95 px-3.5 py-1 text-xs text-[#F5E4B8]"
+                >
+                  <span>🃏 7-2 彩头！</span>
+                  <strong>{table.squidGame.lastSevenTwoWinner.playerName}</strong>
+                  <span className="font-mono-num font-bold text-[#8CC9AA]">
+                    +{table.squidGame.lastSevenTwoWinner.totalBonus}
+                  </span>
+                </div>
+              )}
+
+            {table.phase === 'showdown' &&
+              table.squidGame.lastSettlement?.handNumber === table.handNumber && (
+                <div
+                  data-testid="squid-settlement-banner"
+                  className="pointer-events-auto flex flex-wrap items-center justify-center gap-x-3 gap-y-1 rounded border border-[#D4A853]/55 bg-[#130E0D]/95 px-4 py-1.5 text-xs shadow-lg animate-chip-impact"
+                >
+                  <span className="font-semibold text-[#F2DFAA]">
+                    🦑 第 {table.squidGame.lastSettlement.roundNumber} 轮鱿鱼结算
+                  </span>
+                  {table.squidGame.lastSettlement.totalTransferred === 0 ? (
+                    <span className="text-[#8CC9AA]">全员上岸，本轮免罚！</span>
+                  ) : (
+                    table.squidGame.lastSettlement.details.map((d) => (
+                      <span key={d.playerId} className="inline-flex items-center gap-1 font-mono-num">
+                        <span className={d.isLoser ? 'text-[#FCA5A5] font-semibold' : 'text-[#DCE2DF]'}>
+                          {d.playerName}
+                        </span>
+                        <span className="text-[10px] text-[#8E9893]">({d.squids}🦑)</span>
+                        <span
+                          className={
+                            d.netChange >= 0
+                              ? 'font-bold text-[#8CC9AA]'
+                              : 'font-bold text-[#F87171]'
+                          }
+                        >
+                          {d.netChange >= 0 ? `+${d.netChange}` : d.netChange}
+                        </span>
+                      </span>
+                    ))
+                  )}
+                  <button
+                    type="button"
+                    data-testid="open-squid-ledger-btn"
+                    onClick={() => {
+                      setSettingsInitialTab('squid');
+                      setBlindModalOpen(true);
+                    }}
+                    className="ml-1 rounded border border-[#D4A853]/45 bg-[#1B160C] px-2 py-0.5 text-[10.5px] font-medium text-[#F2DFAA] hover:bg-[#2B210B] transition-colors cursor-pointer"
+                  >
+                    账本
+                  </button>
+                </div>
+              )}
+
+            {/* Pre-hand / Between-hands Controls */}
+            {(table.phase === 'waiting' || table.phase === 'showdown') && (
+              <div className="pointer-events-auto flex flex-wrap items-center justify-center gap-2">
+                {canStart ? (
+                  <button
+                    type="button"
+                    data-testid="start-hand-btn"
+                    title="快捷键：N / Enter / 空格"
+                    disabled={isReconnecting}
+                    onClick={onStartHand}
+                    className="touch-manipulation flex h-11 sm:h-9 items-center gap-1.5 rounded bg-[#D4A853] px-4 text-xs sm:text-sm font-bold text-[#0F1210] hover:bg-[#E1B968] transition-colors whitespace-nowrap shrink-0 disabled:opacity-45 disabled:cursor-not-allowed cursor-pointer"
+                  >
+                    <Play className="h-3.5 w-3.5 fill-current" aria-hidden="true" />
+                    <span>
+                      {table.phase === 'showdown'
+                        ? nextHandSeconds !== null
+                          ? `立即下一局 (${nextHandSeconds}s)`
+                          : '下一局'
+                        : '开始发牌'}
+                    </span>
+                    <span className="hidden sm:inline text-xs font-semibold opacity-70">[N]</span>
+                  </button>
+                ) : hasEnoughPlayersToStart && nextHandStarter.starterPlayerName ? (
+                  <span
+                    data-testid="waiting-dealer-next-hand"
+                    className="inline-flex h-9 items-center rounded border border-white/[0.1] bg-[#0B0E10]/88 px-3.5 text-xs text-[#9AA5A0] whitespace-nowrap"
+                  >
+                    等待庄位「{nextHandStarter.starterPlayerName}」提前开局
+                    {nextHandSeconds !== null ? ` · ${nextHandSeconds}s 后自动发牌` : ''}
+                  </span>
+                ) : null}
+
+                {table.canRevealMyCards && (
+                  <button
+                    type="button"
+                    data-testid="reveal-cards-btn"
+                    disabled={isReconnecting}
+                    onClick={onRevealCards}
+                    className="touch-manipulation flex h-11 sm:h-9 items-center gap-1.5 rounded border border-[#D4A853]/50 bg-[#0D1012]/94 px-3.5 text-xs sm:text-sm font-semibold text-[#E8CF96] hover:bg-[#171C1F] transition-colors whitespace-nowrap shrink-0 disabled:opacity-45 disabled:cursor-not-allowed"
+                  >
+                    <Eye className="h-3.5 w-3.5 text-[#D4A853]" aria-hidden="true" />
+                    <span>亮牌</span>
+                  </button>
+                )}
+
+                {table.phase === 'showdown' && (
+                  <button
+                    type="button"
+                    data-testid="open-hand-process-btn"
+                    disabled={isReconnecting}
+                    onClick={openHandProcessDrawer}
+                    className="touch-manipulation flex h-11 sm:h-9 items-center gap-1.5 rounded border border-[#D4A853]/45 bg-[#15120C]/92 px-3 text-xs font-medium text-[#F0DFB3] hover:border-[#D4A853] hover:bg-[#221D12] transition-colors whitespace-nowrap shrink-0 disabled:opacity-45 disabled:cursor-not-allowed cursor-pointer"
+                  >
+                    <History className="h-3.5 w-3.5 text-[#D4A853]" aria-hidden="true" />
+                    <span>本手全过程</span>
+                  </button>
+                )}
+
+                {table.phase === 'showdown' && canStart && (
+                  <button
+                    type="button"
+                    data-testid="toggle-auto-next-btn"
+                    disabled={isReconnecting}
+                    onClick={() => onToggleAutoNext(!table.autoNextHandEnabled)}
+                    className={`touch-manipulation flex h-11 sm:h-9 items-center gap-1.5 rounded border px-3 text-xs font-medium transition-colors whitespace-nowrap shrink-0 disabled:opacity-45 disabled:cursor-not-allowed ${
+                      table.autoNextHandEnabled
+                        ? 'border-[#5E9E82]/45 bg-[#0D1713]/92 text-[#9AD4B8]'
+                        : 'border-white/[0.14] bg-[#0D1012]/92 text-[#9AA5A0]'
+                    }`}
+                  >
+                    <span>
+                      自动开局: {table.autoNextHandEnabled ? '开' : '关'}
+                    </span>
+                  </button>
+                )}
+
+                {canAddBot && (
+                  <button
+                    type="button"
+                    data-testid="add-bot-btn"
+                    disabled={isReconnecting}
+                    onClick={onAddBot}
+                    className="touch-manipulation flex h-11 sm:h-9 items-center gap-1.5 rounded border border-white/[0.1] bg-[#0B0E10]/88 backdrop-blur-sm px-3.5 text-xs sm:text-sm font-medium text-[#D6DDD9] hover:bg-[#151A1D] hover:text-white transition-colors whitespace-nowrap shrink-0 disabled:opacity-45 disabled:cursor-not-allowed"
+                  >
+                    <UserPlus className="h-3.5 w-3.5 text-[#C8A153]" aria-hidden="true" />
+                    <span>添加陪练</span>
+                  </button>
+                )}
+
+                {canAddBot && onFillBots && table.players.length < 8 && (
+                  <button
+                    type="button"
+                    data-testid="fill-bots-btn"
+                    disabled={isReconnecting || fillingBots}
+                    onClick={() => {
+                      if (fillingBots) return;
+                      setFillingBots(true);
+                      onFillBots(table.players.length < 6 ? 6 : 8);
+                      window.setTimeout(() => setFillingBots(false), 600);
+                    }}
+                    className="touch-manipulation flex h-11 sm:h-9 items-center gap-1.5 rounded border border-[#D4A853]/35 bg-[#0B0E10]/88 backdrop-blur-sm px-3 text-xs sm:text-sm font-medium text-[#E8CF96] hover:border-[#D4A853]/70 hover:bg-[#171510] transition-colors whitespace-nowrap shrink-0 disabled:opacity-45 disabled:cursor-not-allowed cursor-pointer"
+                  >
+                    <span>
+                      {fillingBots
+                        ? '补入中…'
+                        : table.players.length < 6
+                          ? '补满6人'
+                          : '补满8人'}
+                    </span>
+                  </button>
+                )}
+
+                {canTopUp && !isSelfBusted && (
+                  <button
+                    type="button"
+                    data-testid="topup-chips-btn"
                     disabled={isReconnecting}
                     onClick={onRebuy}
-                    className="touch-manipulation inline-flex h-8 items-center gap-1.5 rounded bg-[#D4A853] px-3.5 text-xs font-bold text-[#0F1210] hover:bg-[#E1B968] transition-colors whitespace-nowrap shrink-0 disabled:opacity-45 disabled:cursor-not-allowed cursor-pointer"
+                    className="touch-manipulation flex h-11 sm:h-9 items-center gap-1.5 rounded border border-[#D4A853]/35 bg-[#0B0E10]/90 px-3.5 text-xs sm:text-sm font-medium text-[#E8CF96] hover:border-[#D4A853]/70 hover:bg-[#171510] transition-colors whitespace-nowrap shrink-0 disabled:opacity-45 disabled:cursor-not-allowed cursor-pointer"
                   >
-                    <RefreshCw className="h-3.5 w-3.5" aria-hidden="true" />
-                    <span>补充筹码 ({table.startingChips.toLocaleString()})</span>
-                  </button>
-                )}
-                {hasCompletedHands && (
-                  <button
-                    type="button"
-                    data-testid="busted-review-session-btn"
-                    disabled={isReconnecting}
-                    onClick={() => {
-                      setHandReviewMode('leaving');
-                      setHandReviewOpen(true);
-                    }}
-                    className="touch-manipulation inline-flex h-8 items-center rounded border border-white/[0.12] bg-transparent px-3.5 text-xs font-medium text-[#C8D0CC] hover:bg-white/[0.06] hover:text-white transition-colors whitespace-nowrap shrink-0 disabled:opacity-45 disabled:cursor-not-allowed cursor-pointer"
-                  >
-                    <span>结束并复盘</span>
+                    <RefreshCw className="h-3.5 w-3.5 text-[#D4A853]" aria-hidden="true" />
+                    <span>补满筹码 ({table.startingChips.toLocaleString()})</span>
                   </button>
                 )}
               </div>
-            </div>
-          )}
+            )}
 
-          {table.actionLog.length > 0 && (
-            <div className="rounded bg-[#0B0D0E]/82 px-3 py-0.5 text-[11px] text-[#98A49F] truncate max-w-full sm:max-w-md md:hidden">
-              {table.actionLog[0]}
-            </div>
+            {/* Restrained Busted Rebuy / Freezeout Banner (matches DESIGN.md) */}
+            {isSelfBusted && (
+              <div
+                data-testid="busted-rebuy-banner"
+                className="pointer-events-auto flex flex-wrap items-center justify-center gap-3 rounded-md border border-white/[0.12] border-l-2 border-l-[#D4A853] bg-[#0B0E10]/95 backdrop-blur-md px-4 py-2.5 text-xs text-[#D6DDD9] shadow-[0_12px_32px_rgba(0,0,0,0.65)]"
+              >
+                <span>
+                  {allowRebuy
+                    ? '筹码不足无法参与本局，可补充筹码后在下局继续上桌'
+                    : '筹码已归零出局，本牌桌未开启补充筹码，可继续观战或复盘本场牌局'}
+                </span>
+                <div className="flex items-center gap-2 shrink-0">
+                  {allowRebuy && (
+                    <button
+                      type="button"
+                      data-testid="rebuy-chips-btn"
+                      disabled={isReconnecting}
+                      onClick={onRebuy}
+                      className="touch-manipulation inline-flex h-8 items-center gap-1.5 rounded bg-[#D4A853] px-3.5 text-xs font-bold text-[#0F1210] hover:bg-[#E1B968] transition-colors whitespace-nowrap shrink-0 disabled:opacity-45 disabled:cursor-not-allowed cursor-pointer"
+                    >
+                      <RefreshCw className="h-3.5 w-3.5" aria-hidden="true" />
+                      <span>补充筹码 ({table.startingChips.toLocaleString()})</span>
+                    </button>
+                  )}
+                  {hasCompletedHands && (
+                    <button
+                      type="button"
+                      data-testid="busted-review-session-btn"
+                      disabled={isReconnecting}
+                      onClick={() => {
+                        setHandReviewMode('leaving');
+                        setHandReviewOpen(true);
+                      }}
+                      className="touch-manipulation inline-flex h-8 items-center rounded border border-white/[0.12] bg-transparent px-3.5 text-xs font-medium text-[#C8D0CC] hover:bg-white/[0.06] hover:text-white transition-colors whitespace-nowrap shrink-0 disabled:opacity-45 disabled:cursor-not-allowed cursor-pointer"
+                    >
+                      <span>结束并复盘</span>
+                    </button>
+                  )}
+                </div>
+              </div>
+            )}
+
+            {!table.myAvailableActions && table.actionLog.length > 0 && (
+              <div className="rounded bg-[#0B0D0E]/82 px-3 py-0.5 text-[11px] text-[#98A49F] truncate max-w-full sm:max-w-md md:hidden">
+                {table.actionLog[0]}
+              </div>
+            )}
+          </div>
+
+          {!isWideDesktop && (
+            <TableChatPanel
+              open={chatOpen}
+              messages={chatMessages}
+              myPlayerId={myPlayerId}
+              dockMode="header"
+              onOpenChange={setChatOpen}
+              onSendChat={onSendChat}
+            />
           )}
         </div>
 
-        {/* Bottom Zone: Local Player Seat + Action Dock */}
         <section
           aria-label="我的手牌与操作区"
-          style={bottomSplitStyle}
-          className="pointer-events-auto mx-auto flex w-full max-w-3xl flex-col gap-2"
+          data-testid="hero-action-zone"
+          style={{ paddingBottom: 'max(0.5rem, var(--fold-inset-bottom))' }}
+          className={`pointer-events-auto relative z-20 flex min-h-0 w-full flex-col ${
+            isTabletopSplit
+              ? 'h-full justify-center self-stretch border-t border-white/[0.08] bg-gradient-to-b from-[#0D1113]/96 to-[#090B0C] px-3 py-3'
+              : 'mx-auto max-w-3xl shrink-0 justify-end gap-1.5 self-end pt-1.5'
+          }`}
         >
-          {selfPlayer && (() => {
+          <div className={isTabletopSplit ? 'mx-auto flex w-full max-w-3xl flex-col gap-3' : 'contents'}>
+            {selfPlayer && (() => {
             const sq = table.squidGame;
             const sqZeroCount = sq.activeParticipantIds.filter(
               (id) => (sq.playerSquids[id] ?? 0) === 0
@@ -1771,7 +2027,7 @@ export function PokerTable({
                   selfProfileFallback
                 )}
                 isSelf
-                isTurn={table.currentTurnPlayerId === selfPlayer.id}
+                isTurn={!table.isPaused && table.currentTurnPlayerId === selfPlayer.id}
                 isDealer={displayDealerSeat === selfPlayer.seatIndex}
                 isSmallBlind={displaySbSeat === selfPlayer.seatIndex}
                 isBigBlind={displayBbSeat === selfPlayer.seatIndex}
@@ -1814,11 +2070,11 @@ export function PokerTable({
               isReconnecting
                 ? '网络重连中，恢复后可继续操作…'
                 : table.isPaused
-                  ? '⏸ 牌局已暂停 · 点击顶部「继续」恢复行动'
+                  ? isHost ? '牌局已暂停 · 点「继续」恢复行动' : '牌局已暂停 · 等待房主继续'
                   : statusText
             }
             disabled={isReconnecting}
-            touchFriendly={Boolean(foldLayout?.isAndroidApp || foldLayout?.isFoldable)}
+            touchFriendly={!isDesktop || Boolean(foldLayout?.isAndroidApp || foldLayout?.isFoldable)}
             disabledReason={isReconnecting ? '网络重连中，请稍候…' : undefined}
             hotkeysDisabled={
               isReconnecting ||
@@ -1832,18 +2088,22 @@ export function PokerTable({
             }
             onAction={onAction}
           />
+          </div>
         </section>
       </main>
 
-      <TableChatPanel
-        open={chatOpen}
-        messages={chatMessages}
-        myPlayerId={myPlayerId}
-        unreadCount={unreadCount}
-        nowMs={chatNow}
-        onOpenChange={setChatOpen}
-        onSendChat={onSendChat}
-      />
+      {isWideDesktop && (
+        <TableChatPanel
+          open={chatOpen}
+          messages={chatMessages}
+          myPlayerId={myPlayerId}
+          dockMode="bottom-left"
+          unreadCount={unreadCount}
+          whisperMessages={whisperMessages}
+          onOpenChange={setChatOpen}
+          onSendChat={onSendChat}
+        />
+      )}
 
       <TableAnalyticsDrawer
         open={analyticsOpen}
