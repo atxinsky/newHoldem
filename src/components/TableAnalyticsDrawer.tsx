@@ -24,7 +24,12 @@ import {
 } from 'lucide-react';
 import { buildStreetPotTrend, type StreetPotTrendPoint } from '../shared/potTrendUtils';
 import { PHASE_STAGE_LABELS } from '../shared/tableOverview';
-import type { ClientTableView, HandReplayRecord } from '../shared/types';
+import type {
+  ClientTableView,
+  HandReplayAction,
+  HandReplayRecord,
+  StreetPhase,
+} from '../shared/types';
 import { PlayerAvatar } from './PlayerAvatar';
 import { PlayingCard } from './PlayingCard';
 
@@ -52,6 +57,65 @@ const LINE_PALETTE = [
 function formatShortTime(ts: number): string {
   const d = new Date(ts);
   return `${String(d.getHours()).padStart(2, '0')}:${String(d.getMinutes()).padStart(2, '0')}`;
+}
+
+const REPLAY_STREETS: Array<{ street: StreetPhase; label: string }> = [
+  { street: 'preflop', label: '翻牌前' },
+  { street: 'flop', label: '翻牌圈' },
+  { street: 'turn', label: '转牌圈' },
+  { street: 'river', label: '河牌圈' },
+];
+
+function StreetGroupedTimeline({ actions }: { actions: HandReplayAction[] }) {
+  const groups = REPLAY_STREETS.map((s) => ({
+    ...s,
+    items: actions.filter((a) => a.street === s.street),
+  })).filter((g) => g.items.length > 0);
+
+  if (groups.length === 0) {
+    return <div className="py-2 text-[11px] text-[#7D8782]">暂无动作记录</div>;
+  }
+
+  return (
+    <div className="max-h-56 overflow-y-auto space-y-2.5 pr-1">
+      {groups.map((grp) => (
+        <div key={grp.street} className="space-y-1">
+          <div className="flex items-center justify-between border-b border-white/[0.06] pb-0.5 text-[10px] font-semibold text-[#D4A853]">
+            <span>{grp.label}</span>
+            <span className="font-mono-num text-[#7E8883]">{grp.items.length} 步</span>
+          </div>
+          <div className="divide-y divide-white/[0.04]">
+            {grp.items.map((act, idx) => (
+              <div
+                key={`${grp.street}-${idx}`}
+                className="flex items-center justify-between gap-2 py-1 text-[11px]"
+              >
+                <div className="min-w-0 truncate">
+                  <span className="font-medium text-[#E5E2D9] mr-1.5">{act.playerName}</span>
+                  <span
+                    className={
+                      act.actionType === 'allin'
+                        ? 'font-semibold text-[#F5E4B8]'
+                        : act.actionType === 'fold'
+                          ? 'text-[#7E8883]'
+                          : act.actionType === 'raise' || act.actionType === 'bet'
+                            ? 'text-[#E8CF96]'
+                            : 'text-[#9AA5A0]'
+                    }
+                  >
+                    {act.actionLabel}
+                  </span>
+                </div>
+                <span className="font-mono-num text-[10px] text-[#7D8782] shrink-0">
+                  池 {act.potAfter.toLocaleString()}
+                </span>
+              </div>
+            ))}
+          </div>
+        </div>
+      ))}
+    </div>
+  );
 }
 
 function getPlayStyleLabel(vpipPct: number, winPct: number, hands: number): string {
@@ -458,6 +522,9 @@ export function TableAnalyticsDrawer({
   useEffect(() => {
     if (requestedTab?.tab) {
       setActiveTab(requestedTab.tab);
+      if (requestedTab.tab === 'replay') {
+        setExpandedHandNumber(null);
+      }
     }
   }, [requestedTab]);
 
@@ -958,20 +1025,56 @@ export function TableAnalyticsDrawer({
           </div>
         )}
 
-        {activeTab === 'replay' && (
+        {activeTab === 'replay' && (() => {
+          const liveActions = table.analytics?.currentHandActions ?? [];
+          const isHandLive =
+            table.phase !== 'waiting' && table.phase !== 'showdown' && liveActions.length > 0;
+          return (
           <div className="space-y-3" data-testid="hand-replay-panel">
             <div className="flex items-baseline justify-between">
               <h3 className="text-xs font-semibold text-[#EAE6DC]">
-                最近手牌回放 ({replayHandsDesc.length} 手)
+                {isHandLive
+                  ? `进行中 + 历史回放 (${replayHandsDesc.length} 手已结)`
+                  : `最近手牌回放 (${replayHandsDesc.length} 手)`}
               </h3>
-              <span className="text-[11px] text-[#7E8984]">点击展开逐街动作</span>
+              <span className="text-[11px] text-[#7E8984]">按街展示全过程</span>
             </div>
 
-            {replayHandsDesc.length === 0 ? (
+            {isHandLive && (
+              <div
+                data-testid="live-hand-replay-card"
+                className="rounded border border-[#D4A853]/40 bg-[#14110B]/90 p-3 space-y-2.5 text-xs"
+              >
+                <div className="flex items-center justify-between gap-2">
+                  <div className="flex items-center gap-2 font-semibold text-[#F5E4B8]">
+                    <span className="font-mono-num text-[#D4A853]">
+                      第 {table.handNumber} 局 · {table.isPaused ? '已暂停' : PHASE_STAGE_LABELS[table.phase] ?? table.phase}
+                    </span>
+                  </div>
+                  <span className="font-mono-num text-[11px] font-semibold text-[#E8CF96]">
+                    当前底池 {table.pot.toLocaleString()}
+                  </span>
+                </div>
+                {table.communityCards.length > 0 && (
+                  <div className="flex items-center gap-1.5">
+                    {table.communityCards.map((c, idx) => (
+                      <PlayingCard
+                        key={`live-comm-${idx}`}
+                        card={c}
+                        size="sm"
+                      />
+                    ))}
+                  </div>
+                )}
+                <StreetGroupedTimeline actions={liveActions} />
+              </div>
+            )}
+
+            {replayHandsDesc.length === 0 && !isHandLive ? (
               <div className="flex h-44 items-center justify-center border-y border-white/[0.08] text-xs text-[#7E8984]">
                 当前尚无已结束手牌，完成 1 局后即可回放复盘
               </div>
-            ) : (
+            ) : replayHandsDesc.length === 0 ? null : (
               <div className="divide-y divide-white/[0.08] border-y border-white/[0.08]">
                 {replayHandsDesc.map((h) => {
                   const isExpanded =
@@ -1048,18 +1151,34 @@ export function TableAnalyticsDrawer({
                                       {sp.revealed && (
                                         <span className="text-[10px] text-[#D4A853]">亮牌</span>
                                       )}
+                                      {!sp.revealed && sp.isBot && sp.holeCards && (
+                                        <span className="text-[10px] text-[#8CC9AA]">
+                                          AI 揭底
+                                        </span>
+                                      )}
                                     </div>
-                                    <span
-                                      className={`font-mono-num text-[11px] font-semibold ${
-                                        sp.netChange > 0
-                                          ? 'text-[#8CC9AA]'
-                                          : sp.netChange < 0
-                                          ? 'text-[#E07A7A]'
-                                          : 'text-[#8E9893]'
-                                      }`}
-                                    >
-                                      {sp.netChange > 0 ? `+${sp.netChange}` : sp.netChange}
-                                    </span>
+                                    <div className="flex items-center gap-2 font-mono-num text-[11px]">
+                                      <span
+                                        className={`font-semibold ${
+                                          sp.netChange > 0
+                                            ? 'text-[#8CC9AA]'
+                                            : sp.netChange < 0
+                                            ? 'text-[#E07A7A]'
+                                            : 'text-[#8E9893]'
+                                        }`}
+                                      >
+                                        {sp.netChange > 0 ? `+${sp.netChange}` : sp.netChange}
+                                      </span>
+                                      {typeof sp.squidNetChange === 'number' && sp.squidNetChange !== 0 && (
+                                        <span
+                                          className={
+                                            sp.squidNetChange > 0 ? 'text-[#E8CF96]' : 'text-[#FCA5A5]'
+                                          }
+                                        >
+                                          ({sp.squidNetChange > 0 ? `+${sp.squidNetChange}` : sp.squidNetChange} 🦑)
+                                        </span>
+                                      )}
+                                    </div>
                                   </div>
 
                                   {sp.holeCards && sp.holeCards.length === 2 ? (
@@ -1069,6 +1188,7 @@ export function TableAnalyticsDrawer({
                                           key={`${sp.id}-hc-${idx}`}
                                           card={hc}
                                           size="sm"
+                                          dimmed={sp.folded && !sp.revealed}
                                         />
                                       ))}
                                     </div>
@@ -1080,29 +1200,28 @@ export function TableAnalyticsDrawer({
                             </div>
                           </div>
 
-                          <div className="space-y-1">
-                            <div className="text-[10px] text-[#7E8883]">动作时间线</div>
-                            <div className="max-h-40 overflow-y-auto divide-y divide-white/[0.04] pr-1">
-                              {h.actions.map((act, idx) => (
-                                <div
-                                  key={idx}
-                                  className="flex items-center justify-between gap-2 py-1 text-[11px]"
-                                >
-                                  <div className="min-w-0 truncate">
-                                    <span className="text-[#D4A853] mr-1.5">
-                                      {PHASE_STAGE_LABELS[act.street] ?? act.street}
-                                    </span>
-                                    <span className="font-medium text-[#E5E2D9] mr-1">
-                                      {act.playerName}
-                                    </span>
-                                    <span className="text-[#9AA5A0]">{act.actionLabel}</span>
-                                  </div>
-                                  <span className="font-mono-num text-[10px] text-[#7D8782] shrink-0">
-                                    池 {act.potAfter}
-                                  </span>
+                          {(h.squidAwardedPlayerIds?.length || h.squidSettlement) && (
+                            <div className="rounded border border-[#D4A853]/30 bg-[#17130A]/85 px-2.5 py-1.5 text-[11px] text-[#F2DFAA] space-y-0.5">
+                              {h.squidAwardedPlayerIds && h.squidAwardedPlayerIds.length > 0 && (
+                                <div>
+                                  🦑 收获鱿鱼：
+                                  {h.squidAwardedPlayerIds
+                                    .map((pid) => h.players.find((pl) => pl.id === pid)?.name ?? pid)
+                                    .join('、')}
                                 </div>
-                              ))}
+                              )}
+                              {h.squidSettlement && (
+                                <div>
+                                  🦑 第 {h.squidSettlement.roundNumber} 轮结算 · 共赔付{' '}
+                                  {h.squidSettlement.totalTransferred.toLocaleString()}
+                                </div>
+                              )}
                             </div>
+                          )}
+
+                          <div className="space-y-1">
+                            <div className="text-[10px] text-[#7E8883]">动作时间线（分街全过程）</div>
+                            <StreetGroupedTimeline actions={h.actions} />
                           </div>
                         </div>
                       )}
@@ -1112,7 +1231,8 @@ export function TableAnalyticsDrawer({
               </div>
             )}
           </div>
-        )}
+          );
+        })()}
       </div>
     </aside>
   );

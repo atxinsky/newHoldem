@@ -46,6 +46,7 @@ import {
   resolveNextHandStarter,
   revealPlayerCards,
   sanitizeTableForPlayer,
+  setTablePaused,
   startNewHand,
   updateTableBlindSettings,
 } from "./src/shared/pokerEngine";
@@ -1097,6 +1098,7 @@ function broadcastRoomState(ctx: RoomContext): void {
 
   const { state } = ctx;
   if (
+    !state.isPaused &&
     state.phase === "showdown" &&
     state.autoNextHandEnabled &&
     !state.nextHandAt &&
@@ -1127,6 +1129,7 @@ function scheduleAllInStepIfNeeded(ctx: RoomContext): void {
   }
   const { state } = ctx;
   if (
+    state.isPaused ||
     !state.allInRunout ||
     state.phase === "waiting" ||
     state.phase === "showdown"
@@ -1137,6 +1140,7 @@ function scheduleAllInStepIfNeeded(ctx: RoomContext): void {
   ctx.allInTimer = setTimeout(() => {
     ctx.allInTimer = null;
     if (
+      state.isPaused ||
       !state.allInRunout ||
       state.phase === "showdown" ||
       state.phase === "waiting"
@@ -1155,7 +1159,7 @@ function scheduleAutoNextHandIfNeeded(ctx: RoomContext): void {
     ctx.autoNextTimer = null;
   }
   const { state } = ctx;
-  if (state.phase !== "showdown" || !state.autoNextHandEnabled) {
+  if (state.isPaused || state.phase !== "showdown" || !state.autoNextHandEnabled) {
     return;
   }
   const hasHuman = state.players.some(
@@ -1177,7 +1181,7 @@ function scheduleAutoNextHandIfNeeded(ctx: RoomContext): void {
   const delay = Math.max(400, state.nextHandAt - Date.now());
   ctx.autoNextTimer = setTimeout(() => {
     ctx.autoNextTimer = null;
-    if (state.phase !== "showdown" || !state.autoNextHandEnabled) return;
+    if (state.isPaused || state.phase !== "showdown" || !state.autoNextHandEnabled) return;
     autoRebuyBustedBots(state);
     if (!canStartHand(state)) return;
     ctx.departedContributors = [];
@@ -1197,6 +1201,7 @@ function scheduleBotTurnIfNeeded(ctx: RoomContext): void {
 
   const { state } = ctx;
   if (
+    state.isPaused ||
     state.phase === "waiting" ||
     state.phase === "showdown" ||
     state.allInRunout ||
@@ -1232,6 +1237,7 @@ function scheduleBotTurnIfNeeded(ctx: RoomContext): void {
       elapsed: number,
     ) => {
       if (
+        state.isPaused ||
         state.handNumber !== scheduledHandNumber ||
         state.currentTurnPlayerId !== activePlayer.id
       ) {
@@ -1632,6 +1638,8 @@ async function startServer() {
     const isVerifiedOwner =
       Boolean(storedSecret) && secretsMatch(storedSecret, providedSecret);
 
+    const showBots = ctx.state.revealBotsOnShowdown !== false;
+
     // Strictly sanitize unrevealed opponent cards and protect private hero cards if secret mismatch
     const safeRecord = {
       ...targetRecord,
@@ -1644,7 +1652,7 @@ async function startServer() {
         }
         return {
           ...pl,
-          holeCards: pl.revealed ? pl.holeCards : null,
+          holeCards: pl.revealed || (showBots && Boolean(pl.isBot)) ? pl.holeCards : null,
         };
       }),
     };
@@ -1735,6 +1743,8 @@ async function startServer() {
       NonNullable<ReturnType<typeof generateHandReview>>
     > = {};
 
+    const showBots = ctx.state.revealBotsOnShowdown !== false;
+
     for (const record of heroHands) {
       const safeRecord = {
         ...record,
@@ -1747,7 +1757,7 @@ async function startServer() {
           }
           return {
             ...pl,
-            holeCards: pl.revealed ? pl.holeCards : null,
+            holeCards: pl.revealed || (showBots && Boolean(pl.isBot)) ? pl.holeCards : null,
           };
         }),
       };
@@ -2686,10 +2696,41 @@ async function startServer() {
               (p) => p.chips > 0 || p.isBot,
             ).length;
             ctx.state.nextHandAt =
-              ctx.state.autoNextHandEnabled && hasFundedHuman && potentialCount >= 2
+              !ctx.state.isPaused &&
+              ctx.state.autoNextHandEnabled &&
+              hasFundedHuman &&
+              potentialCount >= 2
                 ? Date.now() + AUTO_NEXT_HAND_DELAY_MS
                 : null;
           }
+          broadcastRoomState(ctx);
+          return;
+        }
+
+        if (msg.type === "toggle_pause") {
+          if (!isRoomHost) {
+            sendJson(ws, { type: "error", message: "仅房主可暂停或继续牌局" });
+            return;
+          }
+          if (setTablePaused(ctx.state, Boolean(msg.paused), Date.now())) {
+            if (
+              !ctx.state.isPaused &&
+              ctx.state.phase === "showdown" &&
+              !ctx.state.players.some((p) => !p.isBot && p.connected && p.chips > 0)
+            ) {
+              ctx.state.nextHandAt = null;
+            }
+            broadcastRoomState(ctx);
+          }
+          return;
+        }
+
+        if (msg.type === "toggle_reveal_bots") {
+          if (!isRoomHost) {
+            sendJson(ws, { type: "error", message: "仅房主可切换 AI 局后亮牌设置" });
+            return;
+          }
+          ctx.state.revealBotsOnShowdown = Boolean(msg.enabled);
           broadcastRoomState(ctx);
           return;
         }
@@ -2912,6 +2953,7 @@ async function startServer() {
     for (const ctx of rooms.values()) {
       const { state } = ctx;
       if (
+        !state.isPaused &&
         state.phase !== "waiting" &&
         state.phase !== "showdown" &&
         state.currentTurnPlayerId &&

@@ -15,6 +15,7 @@ import {
   revealPlayerCards,
   sanitizeTableForPlayer,
   sanitizeTurnTimeoutSec,
+  setTablePaused,
   startNewHand,
   updateTableBlindSettings,
 } from './pokerEngine';
@@ -689,6 +690,83 @@ test('configurable turnTimeoutSec sets exact deadline and disables deadline when
   const view60 = sanitizeTableForPlayer(customTable, 'p1');
   assert.equal(view60.turnTimeoutSec, 60);
   assert.equal(view60.turnDeadline, 70_000);
+});
+
+test('setTablePaused freezes/restores turn & nextHand deadlines, blocks actions while paused, and auto-unpauses next hand', () => {
+  const table = createTableState('ROOM_PAUSE', 10, 20, 2000, 30);
+  addPlayerToTable(table, { id: 'p1', name: 'Alice', chips: 2000 });
+  addPlayerToTable(table, { id: 'p2', name: 'Bob', chips: 2000 });
+
+  startNewHand(table, () => 0.4, 10_000);
+  assert.equal(table.turnDeadline, 40_000);
+
+  // Pause 10s later (20s remaining on turn timer)
+  assert.equal(setTablePaused(table, true, 20_000), true);
+  assert.equal(table.isPaused, true);
+  assert.equal(table.turnDeadline, null);
+  assert.equal(getAvailableActions(table, 'p1'), null);
+  assert.equal(applyPlayerAction(table, 'p1', { type: 'call' }, 21_000).ok, false);
+
+  // Resume at 50_000 -> 20s remaining restored -> deadline = 70_000
+  assert.equal(setTablePaused(table, false, 50_000), true);
+  assert.equal(table.isPaused, false);
+  assert.equal(table.turnDeadline, 70_000);
+  assert.ok(getAvailableActions(table, 'p1') !== null);
+
+  // Fold to showdown, verify pause locks nextHandAt & resume restores it
+  applyPlayerAction(table, 'p1', { type: 'fold' }, 51_000);
+  assert.equal(table.phase, 'showdown');
+  assert.ok(table.nextHandAt !== null);
+
+  assert.equal(setTablePaused(table, true, 52_000), true);
+  assert.equal(table.nextHandAt, null);
+  assert.equal(setTablePaused(table, false, 60_000), true);
+  assert.ok(table.nextHandAt !== null && table.nextHandAt >= 65_000);
+
+  // Starting next hand automatically clears paused flag
+  setTablePaused(table, true, 61_000);
+  startNewHand(table, () => 0.5, 62_000);
+  assert.equal(table.isPaused, false);
+});
+
+test('revealBotsOnShowdown shows folded/unshown AI bot cards after hand end while keeping live play & unrevealed humans hidden', () => {
+  const table = createTableState('ROOM_BOT_REVEAL', 10, 20, 2000, 30);
+  addPlayerToTable(table, { id: 'human1', name: 'Hero', chips: 2000, isBot: false });
+  addPlayerToTable(table, { id: 'human2', name: 'OtherHuman', chips: 2000, isBot: false });
+  addPlayerToTable(table, { id: 'bot1', name: '陈默', chips: 2000, isBot: true });
+
+  startNewHand(table, () => 0.4, 1_000);
+
+  // Mid-hand: both bot1 and human2 cards MUST stay hidden
+  const liveView = sanitizeTableForPlayer(table, 'human1');
+  assert.equal(liveView.revealBotsOnShowdown, true);
+  assert.equal(liveView.players.find((p) => p.id === 'bot1')?.holeCards, null);
+  assert.equal(liveView.players.find((p) => p.id === 'human2')?.holeCards, null);
+  assert.equal(liveView.players.find((p) => p.id === 'human1')?.holeCards?.length, 2);
+
+  // Fold human2 and bot1 so human1 wins by fold (no normal showdown reveal!)
+  applyPlayerAction(table, table.currentTurnPlayerId!, { type: 'fold' }, 1_100);
+  applyPlayerAction(table, table.currentTurnPlayerId!, { type: 'fold' }, 1_200);
+  assert.equal(table.phase, 'showdown');
+
+  // With revealBotsOnShowdown=true (default), bot1's folded hole cards ARE visible in seats & history,
+  // while unrevealed human2's hole cards remain strictly hidden!
+  const endViewOn = sanitizeTableForPlayer(table, 'human1');
+  assert.equal(endViewOn.players.find((p) => p.id === 'bot1')?.holeCards?.length, 2);
+  assert.equal(endViewOn.players.find((p) => p.id === 'human2')?.holeCards, null);
+  const histOn = endViewOn.analytics.handHistory[0];
+  assert.equal(histOn.players.find((p) => p.id === 'bot1')?.holeCards?.length, 2);
+  assert.equal(histOn.players.find((p) => p.id === 'human2')?.holeCards, null);
+
+  // Toggling revealBotsOnShowdown=false hides unrevealed bot cards again
+  table.revealBotsOnShowdown = false;
+  const endViewOff = sanitizeTableForPlayer(table, 'human1');
+  assert.equal(endViewOff.revealBotsOnShowdown, false);
+  assert.equal(endViewOff.players.find((p) => p.id === 'bot1')?.holeCards, null);
+  assert.equal(
+    endViewOff.analytics.handHistory[0].players.find((p) => p.id === 'bot1')?.holeCards,
+    null
+  );
 });
 
 

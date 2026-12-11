@@ -161,7 +161,7 @@ export class HoldemDatabase {
         ...record,
         players: record.players.map((p) => ({
           ...p,
-          holeCards: p.revealed ? p.holeCards : null,
+          holeCards: p.revealed || Boolean(p.isBot) ? p.holeCards : null,
         })),
       };
       const summaryJson = JSON.stringify(sanitized);

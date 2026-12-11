@@ -502,3 +502,70 @@ test('LocalClubHost resets consecutiveTimeouts on normal action and pauses autoN
     host.disposeAllTimers();
   }
 });
+
+test('LocalClubHost supports toggle_pause & toggle_reveal_bots across live play and showdown', async () => {
+  const host = new LocalClubHost({ seedDefaultBots: true, botThinkMs: 15 });
+  try {
+    let latestTable: ClientTableView | null = null;
+    const conn = host.connect((msg) => {
+      if (msg.type === 'table_state') latestTable = msg.state;
+    });
+    await new Promise((r) => setTimeout(r, 20));
+
+    conn.sendToServer({
+      type: 'join_room',
+      roomId: 'CLUB01',
+      playerId: 'pause_hero',
+      playerName: '暂停测试者',
+      avatar: 'spade',
+    });
+
+    const internals = host as unknown as HostInternals;
+    const ctx = internals.rooms.get('CLUB01')!;
+    conn.sendToServer({ type: 'start_hand' });
+    assert.equal(ctx.state.isPaused, false);
+
+    // Pause right away mid-hand -> bot actions and turnDeadline must freeze
+    conn.sendToServer({ type: 'toggle_pause', paused: true });
+    assert.ok(latestTable!.isPaused === true);
+    assert.equal(latestTable!.turnDeadline, null);
+    const snapshotTurn = ctx.state.currentTurnPlayerId;
+    const snapshotActions = ctx.state.currentHandActions.length;
+
+    await new Promise((r) => setTimeout(r, 80));
+    assert.equal(ctx.state.currentTurnPlayerId, snapshotTurn, 'Bot must not act while paused');
+    assert.equal(ctx.state.currentHandActions.length, snapshotActions);
+    assert.ok((latestTable!.analytics.currentHandActions?.length ?? 0) >= 2);
+
+    // Resume and fold to showdown -> verify bot cards reveal after hand end and can be toggled off
+    conn.sendToServer({ type: 'toggle_pause', paused: false });
+    assert.equal(latestTable!.isPaused, false);
+
+    for (let i = 0; i < 80; i++) {
+      if (ctx.state.phase === 'showdown') break;
+      if (ctx.state.currentTurnPlayerId === 'pause_hero') {
+        conn.sendToServer({ type: 'player_action', action: { type: 'fold' } });
+      }
+      await new Promise((r) => setTimeout(r, 30));
+    }
+    assert.equal(ctx.state.phase, 'showdown');
+    const botsAtEnd = latestTable!.players.filter((p) => p.isBot && p.inHand);
+    assert.ok(botsAtEnd.length >= 1);
+    assert.ok(
+      botsAtEnd.every((b) => b.holeCards && b.holeCards.length === 2),
+      'Default revealBotsOnShowdown=true must expose all AI bots hole cards after hand end'
+    );
+
+    // Toggle reveal off -> non-showdown/folded bot cards hide cleanly
+    conn.sendToServer({ type: 'toggle_reveal_bots', enabled: false });
+    assert.equal(latestTable!.revealBotsOnShowdown, false);
+    const botsAfterOff = latestTable!.players.filter((p) => p.isBot && p.folded);
+    for (const fb of botsAfterOff) {
+      assert.equal(fb.holeCards, null);
+    }
+
+    conn.close();
+  } finally {
+    host.disposeAllTimers();
+  }
+});

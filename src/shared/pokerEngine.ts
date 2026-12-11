@@ -112,6 +112,10 @@ export function createTableState(
     turnTimeoutSec: safeTurnTimeoutSec,
     turnDeadline: null,
     allInRunout: false,
+    isPaused: false,
+    pausedTurnRemainingMs: null,
+    pausedNextHandRemainingMs: null,
+    revealBotsOnShowdown: true,
     nextHandAt: null,
     autoNextHandEnabled: true,
     pot: 0,
@@ -719,6 +723,9 @@ export function startNewHand(
   state.handNumber += 1;
   state.phase = 'preflop';
   state.allInRunout = false;
+  state.isPaused = false;
+  state.pausedTurnRemainingMs = null;
+  state.pausedNextHandRemainingMs = null;
   state.nextHandAt = null;
   state.pot = 0;
   state.deadContributions = [];
@@ -851,8 +858,67 @@ function countPlayersAbleToAct(state: TableState): number {
   return state.players.filter((p) => p.inHand && !p.folded && !p.allIn).length;
 }
 
+/**
+ * Pauses or resumes the active table cleanly, preserving remaining turn / auto-next countdowns.
+ */
+export function setTablePaused(
+  state: TableState,
+  paused: boolean,
+  now: number = Date.now()
+): boolean {
+  const nextPaused = Boolean(paused);
+  if (Boolean(state.isPaused) === nextPaused) {
+    return false;
+  }
+
+  if (nextPaused) {
+    state.isPaused = true;
+    if (state.turnDeadline) {
+      state.pausedTurnRemainingMs = Math.max(1000, state.turnDeadline - now);
+      state.turnDeadline = null;
+    } else {
+      state.pausedTurnRemainingMs = null;
+    }
+    if (state.nextHandAt) {
+      state.pausedNextHandRemainingMs = Math.max(1000, state.nextHandAt - now);
+      state.nextHandAt = null;
+    } else {
+      state.pausedNextHandRemainingMs = null;
+    }
+    pushLog(state, '⏸ 牌局已暂停');
+    return true;
+  }
+
+  state.isPaused = false;
+  if (
+    state.phase !== 'waiting' &&
+    state.phase !== 'showdown' &&
+    !state.allInRunout &&
+    state.currentTurnPlayerId &&
+    state.turnTimeoutSec > 0
+  ) {
+    const remainingTurnMs =
+      typeof state.pausedTurnRemainingMs === 'number' && state.pausedTurnRemainingMs > 0
+        ? state.pausedTurnRemainingMs
+        : state.turnTimeoutSec * 1000;
+    state.turnDeadline = now + remainingTurnMs;
+  }
+  if (state.phase === 'showdown' && state.autoNextHandEnabled && canStartHand(state)) {
+    const remainingNextMs =
+      typeof state.pausedNextHandRemainingMs === 'number' && state.pausedNextHandRemainingMs > 0
+        ? state.pausedNextHandRemainingMs
+        : AUTO_NEXT_HAND_DELAY_MS;
+    state.nextHandAt = now + remainingNextMs;
+  }
+  state.pausedTurnRemainingMs = null;
+  state.pausedNextHandRemainingMs = null;
+  pushLog(state, '▶ 牌局已继续');
+  return true;
+}
+
 export function getAvailableActions(state: TableState, playerId: string): AvailableActions | null {
   if (
+    state.isPaused ||
     state.phase === 'waiting' ||
     state.phase === 'showdown' ||
     state.allInRunout ||
@@ -899,6 +965,9 @@ export function applyPlayerAction(
   now: number = Date.now(),
   options: EngineOptions = {}
 ): { ok: boolean; error?: string; handFinished?: boolean } {
+  if (state.isPaused) {
+    return { ok: false, error: '牌局已暂停，请先点击继续' };
+  }
   const available = getAvailableActions(state, playerId);
   if (!available) {
     return { ok: false, error: '当前不是你的行动回合' };
@@ -1366,6 +1435,7 @@ function finalizeHandReplayAndStats(state: TableState, now: number): void {
           name: p.name,
           avatar: p.avatar,
           seatIndex: p.seatIndex,
+          ...(p.isBot ? { isBot: true } : {}),
           chipsAfter: p.chips,
           netChange,
           ...(squidNet !== 0 ? { squidNetChange: squidNet } : {}),
@@ -1390,7 +1460,7 @@ function finalizeHandReplayAndStats(state: TableState, now: number): void {
   }
 
   state.nextHandAt =
-    state.autoNextHandEnabled && canStartHand(state)
+    !state.isPaused && state.autoNextHandEnabled && canStartHand(state)
       ? now + AUTO_NEXT_HAND_DELAY_MS
       : null;
 }
@@ -1669,10 +1739,17 @@ export function sanitizeTableForPlayer(state: TableState, viewerId: string): Cli
   const showAllContenders =
     (state.phase === 'showdown' || state.allInRunout) && countNonFoldedPlayers(state) >= 2;
 
+  const botRevealEnabled = state.revealBotsOnShowdown !== false;
+
   const players: ClientPlayerView[] = getSortedPlayers(state).map((p) => {
     const isSelf = p.id === viewerId;
+    const botAutoReveal =
+      state.phase === 'showdown' && botRevealEnabled && p.isBot && p.inHand;
     const revealCards =
-      isSelf || Boolean(p.revealed) || (showAllContenders && p.inHand && !p.folded);
+      isSelf ||
+      Boolean(p.revealed) ||
+      botAutoReveal ||
+      (showAllContenders && p.inHand && !p.folded);
     const holeCards = revealCards && p.holeCards.length > 0 ? p.holeCards : null;
     const handEvaluation =
       holeCards && holeCards.length === 2
@@ -1740,7 +1817,10 @@ export function sanitizeTableForPlayer(state: TableState, viewerId: string): Cli
     ...h,
     players: h.players.map((sp) => ({
       ...sp,
-      holeCards: sp.id === viewerId || sp.revealed ? sp.holeCards : null,
+      holeCards:
+        sp.id === viewerId || sp.revealed || (botRevealEnabled && Boolean(sp.isBot))
+          ? sp.holeCards
+          : null,
     })),
   }));
 
@@ -1763,6 +1843,8 @@ export function sanitizeTableForPlayer(state: TableState, viewerId: string): Cli
     turnTimeoutSec: state.turnTimeoutSec,
     turnDeadline: state.turnDeadline,
     allInRunout: state.allInRunout,
+    isPaused: Boolean(state.isPaused),
+    revealBotsOnShowdown: botRevealEnabled,
     nextHandAt: state.nextHandAt,
     autoNextHandEnabled: state.autoNextHandEnabled,
     canRevealMyCards,
@@ -1776,6 +1858,7 @@ export function sanitizeTableForPlayer(state: TableState, viewerId: string): Cli
     actionLog: state.actionLog,
     analytics: {
       currentPotTimeline: state.currentPotTimeline,
+      currentHandActions: [...state.currentHandActions],
       handHistory: sanitizedHistory,
       playerStats: state.playerStats,
     },

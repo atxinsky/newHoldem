@@ -819,7 +819,17 @@ export function SeatNode({
                 isWinner ? 'text-[#F3DFAC]' : 'text-[#A5B0AA]'
               }`}
             >
-              {player.handEvaluation.categoryName}
+              {player.folded && player.isBot && !player.revealed
+                ? `弃牌底牌 · ${player.handEvaluation.categoryName}`
+                : player.handEvaluation.categoryName}
+            </span>
+          )}
+          {!player.handEvaluation?.categoryName && player.folded && player.isBot && !player.revealed && (
+            <span
+              data-testid={`opponent-bot-fold-cards-${player.id}`}
+              className="rounded bg-[#0A0D0F]/90 px-1.5 py-0.5 text-[10px] font-medium tracking-wide text-[#9AA5A0]"
+            >
+              弃牌底牌
             </span>
           )}
         </div>

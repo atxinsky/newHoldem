@@ -4,8 +4,11 @@ import {
   Check,
   Copy,
   Eye,
+  EyeOff,
+  History,
   LogOut,
   Music,
+  Pause,
   Play,
   RefreshCw,
   SlidersHorizontal,
@@ -96,6 +99,8 @@ interface PokerTableProps {
   onStartHand: () => void;
   onRevealCards: () => void;
   onToggleAutoNext: (enabled: boolean) => void;
+  onTogglePause?: (paused: boolean) => void;
+  onToggleRevealBots?: (enabled: boolean) => void;
   onNudgePlayer: (targetPlayerId: string) => void;
   onAddBot: () => void;
   onFillBots?: (targetCount?: number) => void;
@@ -162,6 +167,8 @@ export function PokerTable({
   onStartHand,
   onRevealCards,
   onToggleAutoNext,
+  onTogglePause,
+  onToggleRevealBots,
   onNudgePlayer,
   onAddBot,
   onFillBots,
@@ -538,6 +545,8 @@ export function PokerTable({
   );
 
   const isHost = !table.hostId || table.hostId === myPlayerId;
+  const hasAnyBots = table.players.some((p) => p.isBot);
+  const canTogglePause = isHost && Boolean(onTogglePause) && table.phase !== 'waiting';
 
   const hasEnoughPlayersToStart =
     (table.phase === 'waiting' || table.phase === 'showdown') &&
@@ -585,6 +594,7 @@ export function PokerTable({
             inspectedPlayerId !== null,
           chatOpen,
           canStartHand: canStart,
+          canTogglePause,
           isReconnecting,
           hasActiveTurnActions: Boolean(table.myAvailableActions),
         }
@@ -593,6 +603,9 @@ export function PokerTable({
       if (resolved === 'toggle_chat') {
         e.preventDefault();
         setChatOpen((prev) => !prev);
+      } else if (resolved === 'toggle_pause' && onTogglePause) {
+        e.preventDefault();
+        onTogglePause(!table.isPaused);
       } else if (resolved === 'start_next_hand') {
         e.preventDefault();
         onStartHand();
@@ -608,9 +621,12 @@ export function PokerTable({
     inspectedPlayerId,
     chatOpen,
     canStart,
+    canTogglePause,
+    table.isPaused,
     isReconnecting,
     table.myAvailableActions,
     onStartHand,
+    onTogglePause,
   ]);
 
   const canAddBot =
@@ -662,6 +678,23 @@ export function PokerTable({
     } else {
       onLeaveRoom();
     }
+  };
+
+  const openHandProcessDrawer = () => {
+    if (
+      isHost &&
+      onTogglePause &&
+      table.phase === 'showdown' &&
+      !table.isPaused &&
+      table.nextHandAt
+    ) {
+      onTogglePause(true);
+    }
+    setRequestedAnalyticsTab((prev) => ({
+      tab: 'replay',
+      nonce: (prev?.nonce ?? 0) + 1,
+    }));
+    setAnalyticsOpen(true);
   };
 
   const compactOpponents = opponents.length >= 4;
@@ -873,6 +906,63 @@ export function PokerTable({
 
         {/* Clean Unboxed Right Controls */}
         <nav aria-label="牌桌工具" className="flex items-center gap-1 sm:gap-3 shrink-0">
+          {canTogglePause && onTogglePause && (
+            <button
+              type="button"
+              data-testid="toggle-pause-btn"
+              disabled={isReconnecting}
+              onClick={() => onTogglePause(!table.isPaused)}
+              aria-pressed={table.isPaused}
+              title={table.isPaused ? '继续牌局 [P]' : '暂停牌局以便回看过程 [P]'}
+              className={`touch-manipulation inline-flex h-8 items-center gap-1 rounded border px-2.5 text-xs font-medium transition-colors whitespace-nowrap shrink-0 cursor-pointer disabled:opacity-45 disabled:cursor-not-allowed ${
+                table.isPaused
+                  ? 'border-[#D4A853] bg-[#D4A853] font-bold text-[#0F1210] hover:bg-[#E1B968]'
+                  : 'border-white/[0.14] bg-[#121619]/90 text-[#E5E2D9] hover:border-[#D4A853]/60 hover:text-[#F5E4B8]'
+              }`}
+            >
+              {table.isPaused ? (
+                <>
+                  <Play className="h-3 w-3 fill-current" aria-hidden="true" />
+                  <span>继续</span>
+                </>
+              ) : (
+                <>
+                  <Pause className="h-3 w-3" aria-hidden="true" />
+                  <span>暂停</span>
+                </>
+              )}
+            </button>
+          )}
+
+          {isHost && onToggleRevealBots && hasAnyBots && (
+            <button
+              type="button"
+              data-testid="toggle-reveal-bots-btn"
+              disabled={isReconnecting}
+              onClick={() => onToggleRevealBots(!table.revealBotsOnShowdown)}
+              aria-pressed={table.revealBotsOnShowdown}
+              title={
+                table.revealBotsOnShowdown
+                  ? '已开启局后自动亮出 AI 底牌（点击关闭）'
+                  : '已关闭局后亮出 AI 底牌（点击开启）'
+              }
+              className={`touch-manipulation inline-flex h-8 items-center gap-1 rounded border px-2 text-xs font-medium transition-colors whitespace-nowrap shrink-0 cursor-pointer disabled:opacity-45 disabled:cursor-not-allowed ${
+                table.revealBotsOnShowdown
+                  ? 'border-[#D4A853]/55 bg-[#1B160C]/90 text-[#F2DFAA] hover:border-[#D4A853]'
+                  : 'border-white/[0.12] bg-[#121619]/90 text-[#8E9893] hover:text-white'
+              }`}
+            >
+              {table.revealBotsOnShowdown ? (
+                <Eye className="h-3.5 w-3.5 text-[#D4A853]" aria-hidden="true" />
+              ) : (
+                <EyeOff className="h-3.5 w-3.5" aria-hidden="true" />
+              )}
+              <span className="hidden sm:inline">
+                {table.revealBotsOnShowdown ? '揭底AI' : '揭底关'}
+              </span>
+            </button>
+          )}
+
           {isDesktop && (
             <button
               type="button"
@@ -1307,6 +1397,37 @@ export function PokerTable({
             </section>
           )}
 
+          {/* Paused Banner */}
+          {table.isPaused && (
+            <div
+              data-testid="table-paused-banner"
+              className="pointer-events-auto flex flex-wrap items-center justify-center gap-2.5 rounded border border-[#D4A853]/60 bg-[#17130A]/95 px-4 py-1.5 text-xs sm:text-sm font-medium text-[#F5E4B8] shadow-lg"
+            >
+              <Pause className="h-3.5 w-3.5 text-[#D4A853]" aria-hidden="true" />
+              <span>牌局已暂停 · 倒计时与陪练已冻结</span>
+              <button
+                type="button"
+                data-testid="paused-inspect-process-btn"
+                onClick={openHandProcessDrawer}
+                className="inline-flex h-7 items-center gap-1 rounded border border-[#D4A853]/45 bg-[#241E11] px-2.5 text-xs font-medium text-[#F2DFAA] hover:bg-[#312816] transition-colors cursor-pointer"
+              >
+                <History className="h-3 w-3" aria-hidden="true" />
+                <span>查看本手全过程</span>
+              </button>
+              {canTogglePause && onTogglePause && (
+                <button
+                  type="button"
+                  data-testid="paused-resume-btn"
+                  onClick={() => onTogglePause(false)}
+                  className="inline-flex h-7 items-center gap-1 rounded bg-[#D4A853] px-3 text-xs font-bold text-[#0F1210] hover:bg-[#E1B968] transition-colors cursor-pointer"
+                >
+                  <Play className="h-3 w-3 fill-current" aria-hidden="true" />
+                  <span>继续牌局</span>
+                </button>
+              )}
+            </div>
+          )}
+
           {/* All-in Runout Indicator */}
           {table.allInRunout && (
             <div
@@ -1494,6 +1615,19 @@ export function PokerTable({
                 </button>
               )}
 
+              {table.phase === 'showdown' && (
+                <button
+                  type="button"
+                  data-testid="open-hand-process-btn"
+                  disabled={isReconnecting}
+                  onClick={openHandProcessDrawer}
+                  className="touch-manipulation flex h-11 sm:h-9 items-center gap-1.5 rounded border border-[#D4A853]/45 bg-[#15120C]/92 px-3 text-xs font-medium text-[#F0DFB3] hover:border-[#D4A853] hover:bg-[#221D12] transition-colors whitespace-nowrap shrink-0 disabled:opacity-45 disabled:cursor-not-allowed cursor-pointer"
+                >
+                  <History className="h-3.5 w-3.5 text-[#D4A853]" aria-hidden="true" />
+                  <span>本手全过程</span>
+                </button>
+              )}
+
               {table.phase === 'showdown' && canStart && (
                 <button
                   type="button"
@@ -1676,7 +1810,13 @@ export function PokerTable({
             bigBlind={table.bigBlind}
             myCurrentBet={selfPlayer?.currentBet ?? 0}
             handEvaluationName={table.myHandEvaluation?.categoryName ?? null}
-            statusMessage={isReconnecting ? '网络重连中，恢复后可继续操作…' : statusText}
+            statusMessage={
+              isReconnecting
+                ? '网络重连中，恢复后可继续操作…'
+                : table.isPaused
+                  ? '⏸ 牌局已暂停 · 点击顶部「继续」恢复行动'
+                  : statusText
+            }
             disabled={isReconnecting}
             touchFriendly={Boolean(foldLayout?.isAndroidApp || foldLayout?.isFoldable)}
             disabledReason={isReconnecting ? '网络重连中，请稍候…' : undefined}

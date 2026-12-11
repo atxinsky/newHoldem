@@ -12,11 +12,12 @@ export interface TableHotkeyContext {
   modalBlocked: boolean;
   chatOpen: boolean;
   canStartHand: boolean;
+  canTogglePause?: boolean;
   isReconnecting: boolean;
   hasActiveTurnActions: boolean;
 }
 
-export type TableHotkeyResult = 'toggle_chat' | 'start_next_hand' | null;
+export type TableHotkeyResult = 'toggle_chat' | 'toggle_pause' | 'start_next_hand' | null;
 
 /**
  * Resolves table-level keyboard shortcuts safely without colliding with
@@ -38,6 +39,10 @@ export function resolveTableHotkeyAction(
 
   if (lowerKey === 't') {
     return 'toggle_chat';
+  }
+
+  if (lowerKey === 'p' && !ctx.chatOpen && ctx.canTogglePause && !ctx.isReconnecting) {
+    return 'toggle_pause';
   }
 
   if (

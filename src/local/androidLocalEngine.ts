@@ -48,6 +48,7 @@ import {
   resolveNextHandStarter,
   revealPlayerCards,
   sanitizeTableForPlayer,
+  setTablePaused,
   STARTING_CHIPS,
   startNewHand,
   updateTableBlindSettings,
@@ -750,6 +751,7 @@ export class LocalClubHost {
     this.recordShowdownIfNeeded(ctx);
     const { state } = ctx;
     if (
+      !state.isPaused &&
       state.phase === 'showdown' &&
       state.autoNextHandEnabled &&
       !state.nextHandAt &&
@@ -793,12 +795,17 @@ export class LocalClubHost {
       clearTimeout(ctx.allInTimer);
       ctx.allInTimer = null;
     }
-    if (!ctx.state.allInRunout || ctx.state.phase === 'waiting' || ctx.state.phase === 'showdown') {
+    if (
+      ctx.state.isPaused ||
+      !ctx.state.allInRunout ||
+      ctx.state.phase === 'waiting' ||
+      ctx.state.phase === 'showdown'
+    ) {
       return;
     }
     ctx.allInTimer = setTimeout(() => {
       ctx.allInTimer = null;
-      if (!ctx.state.allInRunout) return;
+      if (ctx.state.isPaused || !ctx.state.allInRunout) return;
       if (advanceAllInRunoutStep(ctx.state, Date.now()).ok) {
         this.broadcastRoomState(ctx);
       }
@@ -811,7 +818,12 @@ export class LocalClubHost {
       ctx.autoNextTimer = null;
     }
     const { state } = ctx;
-    if (state.phase !== 'showdown' || !state.autoNextHandEnabled || !state.nextHandAt) {
+    if (
+      state.isPaused ||
+      state.phase !== 'showdown' ||
+      !state.autoNextHandEnabled ||
+      !state.nextHandAt
+    ) {
       return;
     }
     if (!state.players.some((p) => !p.isBot && p.connected && p.chips > 0)) return;
@@ -819,7 +831,7 @@ export class LocalClubHost {
     const delay = Math.max(300, state.nextHandAt - Date.now());
     ctx.autoNextTimer = setTimeout(() => {
       ctx.autoNextTimer = null;
-      if (state.phase !== 'showdown' || !state.autoNextHandEnabled) return;
+      if (state.isPaused || state.phase !== 'showdown' || !state.autoNextHandEnabled) return;
       this.autoRebuyBustedBots(state);
       if (!canStartHand(state)) return;
       const started = startNewHand(state, Math.random, Date.now(), { stepAllIn: true });
@@ -836,7 +848,12 @@ export class LocalClubHost {
       ctx.botTimer = null;
     }
     const { state } = ctx;
-    if (state.phase === 'waiting' || state.phase === 'showdown' || !state.currentTurnPlayerId) {
+    if (
+      state.isPaused ||
+      state.phase === 'waiting' ||
+      state.phase === 'showdown' ||
+      !state.currentTurnPlayerId
+    ) {
       return;
     }
     const active = state.players.find((p) => p.id === state.currentTurnPlayerId);
@@ -848,7 +865,7 @@ export class LocalClubHost {
         : 480 + Math.floor(Math.random() * 360);
     ctx.botTimer = setTimeout(() => {
       ctx.botTimer = null;
-      if (state.currentTurnPlayerId !== active.id) return;
+      if (state.isPaused || state.currentTurnPlayerId !== active.id) return;
       const action = chooseBotAction(state, active.id, Math.random, ctx.opponentProfiler);
       ctx.opponentProfiler.observeAction(state, active.id, action);
       const res = applyPlayerAction(state, active.id, action, Date.now(), { stepAllIn: true });
@@ -871,6 +888,7 @@ export class LocalClubHost {
     }
     const { state } = ctx;
     if (
+      state.isPaused ||
       state.phase === 'waiting' ||
       state.phase === 'showdown' ||
       !state.currentTurnPlayerId ||
@@ -882,7 +900,7 @@ export class LocalClubHost {
     const delay = Math.max(200, state.turnDeadline - Date.now());
     ctx.turnTimer = setTimeout(() => {
       ctx.turnTimer = null;
-      if (state.phase === 'waiting' || state.phase === 'showdown') return;
+      if (state.isPaused || state.phase === 'waiting' || state.phase === 'showdown') return;
       if (
         state.currentTurnPlayerId !== turnPlayerId ||
         !state.turnDeadline ||
@@ -1196,10 +1214,33 @@ export class LocalClubHost {
         );
         const potentialCount = ctx.state.players.filter((p) => p.chips > 0 || p.isBot).length;
         ctx.state.nextHandAt =
-          ctx.state.autoNextHandEnabled && hasFundedHuman && potentialCount >= 2
+          !ctx.state.isPaused &&
+          ctx.state.autoNextHandEnabled &&
+          hasFundedHuman &&
+          potentialCount >= 2
             ? Date.now() + AUTO_NEXT_HAND_DELAY_MS
             : null;
       }
+      this.broadcastRoomState(ctx);
+      return;
+    }
+
+    if (msg.type === 'toggle_pause') {
+      if (setTablePaused(ctx.state, Boolean(msg.paused), Date.now())) {
+        if (
+          !ctx.state.isPaused &&
+          ctx.state.phase === 'showdown' &&
+          !ctx.state.players.some((p) => !p.isBot && p.connected && p.chips > 0)
+        ) {
+          ctx.state.nextHandAt = null;
+        }
+        this.broadcastRoomState(ctx);
+      }
+      return;
+    }
+
+    if (msg.type === 'toggle_reveal_bots') {
+      ctx.state.revealBotsOnShowdown = Boolean(msg.enabled);
       this.broadcastRoomState(ctx);
       return;
     }

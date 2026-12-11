@@ -131,6 +131,7 @@ export interface HandReplayPlayerSnapshot {
   name: string;
   avatar?: string;
   seatIndex: number;
+  isBot?: boolean;
   chipsAfter: number;
   netChange: number;
   squidNetChange?: number;
@@ -403,6 +404,7 @@ export interface PlayerMatchStats {
 
 export interface RoomAnalyticsView {
   currentPotTimeline: PotTimelinePoint[];
+  currentHandActions?: HandReplayAction[];
   handHistory: HandReplayRecord[];
   playerStats: Record<string, PlayerMatchStats>;
 }
@@ -443,6 +445,10 @@ export interface TableState {
   turnTimeoutSec: number;
   turnDeadline: number | null;
   allInRunout: boolean;
+  isPaused?: boolean;
+  pausedTurnRemainingMs?: number | null;
+  pausedNextHandRemainingMs?: number | null;
+  revealBotsOnShowdown?: boolean;
   nextHandAt: number | null;
   autoNextHandEnabled: boolean;
   pot: number;
@@ -513,6 +519,8 @@ export interface ClientTableView {
   turnTimeoutSec: number;
   turnDeadline: number | null;
   allInRunout: boolean;
+  isPaused: boolean;
+  revealBotsOnShowdown: boolean;
   nextHandAt: number | null;
   autoNextHandEnabled: boolean;
   canRevealMyCards: boolean;
@@ -630,6 +638,8 @@ export type ClientWsMessage =
   | { type: 'reveal_cards' }
   | { type: 'nudge_player'; targetPlayerId: string }
   | { type: 'toggle_auto_next'; enabled: boolean }
+  | { type: 'toggle_pause'; paused: boolean }
+  | { type: 'toggle_reveal_bots'; enabled: boolean }
   | { type: 'add_bot' }
   | { type: 'fill_bots'; targetCount?: number }
   | { type: 'remove_bot'; botId: string }

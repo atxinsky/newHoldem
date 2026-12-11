@@ -78,7 +78,7 @@ export function buildBotChatMessages(params: {
   trigger: BotChatTrigger;
 }): DeepSeekChatMessage[] {
   const { bot, table, recentChat, trigger } = params;
-  const personality = getBotPersonality(bot.id);
+  const personality = getBotPersonality(bot.name || bot.id);
   const tone = PERSONALITY_TONES[personality.name];
   const phaseLabel = PHASE_CN[table.phase] ?? '牌局中';
 
